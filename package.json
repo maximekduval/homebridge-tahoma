@@ -1,7 +1,7 @@
 {
   "name": "homebridge-tahoma-mk",
   "displayName": "Homebridge TaHoma MK",
-  "version": "1.0.27",
+  "version": "1.0.28",
   "description": "Platform plugin for TaHoma and Cozytouch services (Somfy,Atlantic,Thermor,Sauter): https://github.com/maximekduval/homebridge-tahoma",
   "author": "maximekduval <maximekduval@gmail.com>",
   "license": "Apache-2.0",
@@ -19,8 +19,7 @@
   "main": "dist/index.js",
   "files": [
     "dist/",
-    "config.schema.json",
-    "patches/"
+    "config.schema.json"
   ],
   "scripts": {
     "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",
@@ -30,7 +29,6 @@
     "watch": "npm run build && npm link && nodemon",
     "clean": "rimraf ./dist",
     "build": "rimraf ./dist && tsc",
-    "postinstall": "patch-package",
     "prepack": "npm run lint && npm test && npm run build"
   },
   "keywords": [
@@ -43,8 +41,7 @@
   "homepage": "https://github.com/maximekduval/homebridge-tahoma#readme",
   "dependencies": {
     "moment": "^2.31.0",
-    "overkiz-client": "^1.0.23",
-    "patch-package": "^8.0.1"
+    "overkiz-client": "^1.0.23"
   },
   "devDependencies": {
     "@types/node": "^22.8.7",

@@ -4,6 +4,16 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.28
+
+- Fix the update failing with `The patches for overkiz-client have changed`
+  (seen when installing 1.0.27 over 1.0.26). The fixes to overkiz-client (new
+  login on `429 QUOTA_EXCEEDED` and on `502`/`503`/`504`) were applied at
+  install time with patch-package, which refuses to apply a changed patch to
+  a library that npm did not download again. They are now applied when the
+  plugin loads, so an update can no longer fail this way. patch-package is no
+  longer a dependency. No change in behavior.
+
 ## 1.0.27
 
 - When the cloud answers a gateway error (`Error 502`, 503 or 504), the plugin
