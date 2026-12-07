@@ -6,6 +6,7 @@ import Mapper from './Mapper';
 import SceneMapper from './SceneMapper';
 import { CustomCharacteristics } from './CustomCharacteristics';
 import { BLUE, GREY, RESET } from './colors';
+import { ExecuteRetryDelays, executeWithRetry } from './executeRetry';
 
 
 export let Services: typeof Service;
@@ -287,13 +288,27 @@ export class Platform implements DynamicPlatformPlugin {
         return this.resyncPromise;
     }
 
+    /**
+     * Starts an execution, retrying when the cloud answers with a gateway error
+     * (502, 503, 504) or the connection drops: see executeRetry.ts.
+     */
+    private execute(oid: string, execution: Execution): Promise<string> {
+        return executeWithRetry(() => this.client.execute(oid, execution), {
+            delays: ExecuteRetryDelays,
+            onRetry: (error, attempt, delay) => {
+                const reason = (error as Error)?.message ?? error;
+                this.log.warn(`${execution.label}: ${reason}, retry ${attempt}/${ExecuteRetryDelays.length} in ${delay / 1000}s`);
+            },
+        });
+    }
+
     /*
         action: The action to execute
     */
     public executeAction(label: string, action: Action, highPriority = false, standalone = false) {
         if (standalone) {
             // Run action in standalone execution
-            return this.client.execute(highPriority ? 'apply/highPriority' : 'apply', new Execution(label + ' - HomeKit', action));
+            return this.execute(highPriority ? 'apply/highPriority' : 'apply', new Execution(label + ' - HomeKit', action));
         } else {
             if (this.executionPromise) {
                 this.executionPromise.execution.addAction(action);
@@ -302,7 +317,7 @@ export class Platform implements DynamicPlatformPlugin {
             } else {
                 this.executionPromise = new Promise((resolve, reject) => {
                     setTimeout(() => {
-                        this.client.execute(highPriority ? 'apply/highPriority' : 'apply', this.executionPromise.execution)
+                        this.execute(highPriority ? 'apply/highPriority' : 'apply', this.executionPromise.execution)
                             .then(resolve)
                             .catch(reject);
                         this.executionPromise = null;

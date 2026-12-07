@@ -1,5 +1,5 @@
 import { Characteristics, Services } from '../Platform';
-import { Characteristic, CharacteristicValue, Service } from 'homebridge';
+import { Characteristic, CharacteristicValue, HAPStatus, Service } from 'homebridge';
 import { Command, ExecutionState } from 'overkiz-client';
 import Mapper from '../Mapper';
 import { EcoCharacteristic, ProgCharacteristic, TotalConsumptionCharacteristic } from '../CustomCharacteristics';
@@ -79,13 +79,14 @@ export default class HeatingSystem extends Mapper {
             this.consumption = service.getCharacteristic(TotalConsumptionCharacteristic);
         }
 
-        // Fire-and-forget: don't let HomeKit wait for the HTTP round-trip.
-        // If onSet blocks (e.g. the Overkiz pool is full), HomeKit times out and
-        // shows "No Response" for the whole accessory. Errors are handled inside
-        // setTargetState (retry + UI revert), so no feedback is lost.
-        this.targetState?.onSet((value) => {
-            this.setTargetState(value).catch(e => this.error('setTargetState failed:', e));
-        });
+        // HomeKit waits at most HOMEKIT_ANSWER_DELAY for the request that starts
+        // the command. If it fails within that time, the error goes back to
+        // HomeKit, which keeps the previous mode on the tile. If it takes longer
+        // (e.g. the Overkiz pool is full, or the cloud is being retried), onSet
+        // returns so that HomeKit does not time out and show "No Response" for
+        // the whole accessory; a later failure puts the real mode back on the
+        // tile (see setTargetState).
+        this.targetState?.onSet((value) => this.answerHomeKit(this.setTargetState(value), 'setTargetState'));
         this.targetTemperature?.onSet(this.debounce(this.setTargetTemperature));
         return service;
     }
@@ -148,12 +149,72 @@ export default class HeatingSystem extends Mapper {
     private targetStateCommandId = 0;
     private targetTemperatureCommandId = 0;
 
+    // How long onSet waits for the request that starts a command before it
+    // answers HomeKit anyway. Below the 3 s after which homebridge warns that the
+    // plugin slows it down.
+    protected readonly HOMEKIT_ANSWER_DELAY = 2_500;
+
+    /**
+     * Answer HomeKit with the outcome of a command that started within
+     * HOMEKIT_ANSWER_DELAY: throws a HapStatusError when it failed in that time,
+     * so that HomeKit shows the failure and keeps the previous value. A command
+     * still pending after that delay is answered as accepted; its failure is
+     * then only logged, the setter having already put the real value back.
+     */
+    protected async answerHomeKit(command: Promise<unknown>, name: string): Promise<void> {
+        const pending = Symbol('pending');
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+            command.then(() => undefined, (error) => ({ error })),
+            new Promise<typeof pending>((resolve) => {
+                timer = setTimeout(() => resolve(pending), this.HOMEKIT_ANSWER_DELAY);
+            }),
+        ]);
+        clearTimeout(timer);
+        if (outcome === pending) {
+            command.catch((error) => this.warn(`${name} not applied (${this.describeError(error)}), HomeKit shows the real state again`));
+            return;
+        }
+        if (outcome !== undefined) {
+            this.warn(`${name} not applied (${this.describeError(outcome.error)}), HomeKit shows the real state again`);
+            throw new this.platform.api.hap.HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+        }
+    }
+
+    private describeError(error: unknown): string {
+        if (error === HAPStatus.SERVICE_COMMUNICATION_FAILURE) {
+            return 'the cloud did not accept the command';
+        }
+        return (error as Error)?.message ?? String(error);
+    }
+
+    /**
+     * Put the mode the device is really in back on the tile, after a command
+     * that did not go through. By default the current state stands for it;
+     * mappers that read the mode from the device states override this.
+     */
+    protected restoreTargetState() {
+        if (this.currentState) {
+            this.targetState?.updateValue(this.currentState.value);
+        }
+    }
+
     protected async setTargetState(value, attempt = 0) {
         const commandId = attempt === 0 ? ++this.targetStateCommandId : this.targetStateCommandId;
         // Note: we intentionally do not short-circuit when value equals the
         // current target state — that prevented re-issuing a command to re-sync
         // a device whose real state had drifted from HomeKit's.
-        const action = await this.executeCommands(this.getTargetStateCommands(value));
+        let action;
+        try {
+            action = await this.executeCommands(this.getTargetStateCommands(value));
+        } catch (error) {
+            // The command never started (e.g. the cloud kept answering 502):
+            // HomeKit must not keep showing a mode the device is not in.
+            if (commandId === this.targetStateCommandId) {
+                this.restoreTargetState();
+            }
+            throw error;
+        }
         action.on('update', (state, event) => {
             const superseded = commandId !== this.targetStateCommandId;
             switch (state) {
@@ -175,8 +236,8 @@ export default class HeatingSystem extends Mapper {
                             }
                             this.setTargetState(value, attempt + 1).catch(e => this.error('setTargetState retry failed:', e));
                         }, delay);
-                    } else if (this.currentState) {
-                        this.targetState?.updateValue(this.currentState.value);
+                    } else {
+                        this.restoreTargetState();
                     }
                     break;
             }
@@ -202,7 +263,16 @@ export default class HeatingSystem extends Mapper {
             return;
         }
         const commandId = attempt === 0 ? ++this.targetTemperatureCommandId : this.targetTemperatureCommandId;
-        const action = await this.executeCommands(this.getTargetTemperatureCommands(value));
+        let action;
+        try {
+            action = await this.executeCommands(this.getTargetTemperatureCommands(value));
+        } catch (error) {
+            if (commandId === this.targetTemperatureCommandId && this.lastConfirmedTemperature !== undefined) {
+                this.warn('setTargetTemperature not applied, reverting to', this.lastConfirmedTemperature);
+                this.targetTemperature?.updateValue(this.lastConfirmedTemperature);
+            }
+            throw error;
+        }
         action.on('update', (state, event) => {
             if (state === ExecutionState.FAILED) {
                 if (commandId !== this.targetTemperatureCommandId) {
@@ -230,7 +300,13 @@ export default class HeatingSystem extends Mapper {
     }
 
     protected async setOn(value) {
-        const action = await this.executeCommands(this.getOnCommands(value));
+        let action;
+        try {
+            action = await this.executeCommands(this.getOnCommands(value));
+        } catch (error) {
+            this.on?.updateValue(!value);
+            throw error;
+        }
         action.on('update', (state) => {
             switch (state) {
                 case ExecutionState.FAILED:

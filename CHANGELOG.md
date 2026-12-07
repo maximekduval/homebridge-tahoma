@@ -4,6 +4,20 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.26
+
+- A command the cloud answers with a gateway error (`Error 502`, 503 or 504)
+  or a dropped connection is sent again, after 0.5, 1 and 2 seconds. Before,
+  the command was lost at the first error: switching an Atlantic PassAPC zone
+  on (`setHeatingOnOffState` + `setPassAPCHeatingMode`) failed with
+  `Error 502` / `-70402` and the heating stayed off.
+- HomeKit no longer shows a mode the device is not in when a command does not
+  go through. When the command fails within 2.5 seconds, HomeKit gets the
+  error and keeps the previous mode on the tile; when it fails later, the
+  tile goes back to the real mode. On PassAPC zones the real mode is read from
+  the zone on/off state. A setpoint or a switch whose command never started
+  goes back to its previous value too.
+
 ## 1.0.25
 
 - Heating commands that fail with `PEER_DOWN` (the box could not reach the

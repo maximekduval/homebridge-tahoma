@@ -123,8 +123,16 @@ export class FakeDevice extends EventEmitter {
     }
 }
 
+/** Mimics hap-nodejs HapStatusError. */
+export class FakeHapStatusError extends Error {
+    constructor(public readonly hapStatus: number) {
+        super('HAP status ' + hapStatus);
+    }
+}
+
 /** Mimics the plugin Platform. */
 export class FakePlatform {
+    api = { hap: { HapStatusError: FakeHapStatusError } };
     log = new FakeLogger();
     config: Record<string, unknown> = {};
     devicesConfig: Record<string, unknown> = {};
