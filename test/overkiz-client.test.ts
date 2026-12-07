@@ -79,4 +79,51 @@ describe('overkiz-client ApiClient', () => {
         await expect(api.get('/setup')).resolves.toEqual({ ok: 'again' });
         expect(api.logins).toBe(2);
     });
+
+    it('logs in again and retries once when the cloud answers 502 (session pinned to a dead server)', async () => {
+        const api = new CountingApiClient([
+            { status: 200, data: { ok: true } },
+            { status: 502, data: '' },
+            { status: 200, data: { ok: 'new session' } },
+        ]);
+        await api.get('/setup');
+        await expect(api.post('/exec/apply', {})).resolves.toEqual({ ok: 'new session' });
+        expect(api.logins).toBe(2);
+    });
+
+    it('does not retry a second 502 in a row', async () => {
+        const api = new CountingApiClient([
+            { status: 502, data: '' },
+            { status: 502, data: '' },
+        ]);
+        await expect(api.post('/exec/apply', {})).rejects.toBe('Error 502');
+        expect(api.logins).toBe(2);
+    });
+
+    it('logs in again on a gateway error at most once a minute', async () => {
+        const api = new CountingApiClient([
+            { status: 503, data: '' },
+            { status: 200, data: { ok: true } },
+            { status: 504, data: '' },
+        ]);
+        await api.get('/setup');
+        await expect(api.get('/setup')).rejects.toBe('Error 504');
+        expect(api.logins).toBe(2);
+    });
+
+    it('does not log in again on a 500', async () => {
+        const api = new CountingApiClient([
+            { status: 500, data: '' },
+        ]);
+        await expect(api.get('/setup')).rejects.toBe('Error 500');
+        expect(api.logins).toBe(1);
+    });
+
+    it('does not log in again on a 502 of a request that must not reconnect (event polling)', async () => {
+        const api = new CountingApiClient([
+            { status: 502, data: '' },
+        ]);
+        await expect(api.post('/events/1/fetch', undefined, false)).rejects.toBe('Error 502');
+        expect(api.logins).toBe(1);
+    });
 });

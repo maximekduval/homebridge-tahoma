@@ -1,19 +1,23 @@
 diff --git a/node_modules/overkiz-client/dist/ApiClient.js b/node_modules/overkiz-client/dist/ApiClient.js
-index 5e41c0b..8b752a7 100644
+index 8b752a7..c6d26d8 100644
 --- a/node_modules/overkiz-client/dist/ApiClient.js
 +++ b/node_modules/overkiz-client/dist/ApiClient.js
-@@ -46,6 +46,17 @@ class ApiClient extends events_1.EventEmitter {
-                         }
-                     }
+@@ -57,6 +57,21 @@ class ApiClient extends events_1.EventEmitter {
+                     this.emit('disconnect');
+                     return this.request(options, false);
                  }
-+                else if (error.response.status === 429 && json && json.errorCode === 'QUOTA_EXCEEDED' && reconnect) {
-+                    // Observed empirically: this quota is tied to the login session,
-+                    // not to a calendar window. A fresh login clears it (same effect
-+                    // as restarting the plugin), so force a re-login and retry once
-+                    // instead of failing every call until the next scheduled attempt.
++                else if ([502, 503, 504].includes(error.response.status) && reconnect
++                    && Date.now() - (this.lastGatewayRelogin || 0) > 60000) {
++                    // The cloud pins a session (JSESSIONID cookie) to one of its
++                    // servers. When that server goes down, the gateway answers 502
++                    // to every request of the session, for hours, while a fresh
++                    // login lands on a healthy server (what restarting the plugin
++                    // did). Force a re-login and retry once, at most once a minute
++                    // so that a real outage does not turn into a login storm.
++                    this.lastGatewayRelogin = Date.now();
 +                    this.connectPromise = undefined;
 +                    this.isAuthenticated = false;
-+                    Client_1.logger.debug('Quota exceeded, forcing re-login:', msg);
++                    Client_1.logger.warn(msg + ' from the cloud, logging in again');
 +                    this.emit('disconnect');
 +                    return this.request(options, false);
 +                }
