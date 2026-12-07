@@ -177,6 +177,22 @@ export default class AtlanticPassAPCHeatingAndCoolingZone extends HeatingSystem 
         }
     }
 
+    /**
+     * After a command that did not go through, show the mode the zone is really
+     * in, read from its on/off state. The current state can't stand for it here:
+     * it is OFF while a running zone has reached its setpoint. Not gated on
+     * isIdle like computeStates: the failed command is the one HomeKit is showing.
+     */
+    protected restoreTargetState() {
+        const heatingCooling = this.getHeatingCooling();
+        const C = Characteristics.TargetHeatingCoolingState;
+        if (this.device.get(`core:${heatingCooling}OnOffState`) === 'off') {
+            this.targetState?.updateValue(C.OFF);
+        } else {
+            this.targetState?.updateValue(heatingCooling === 'Cooling' ? C.COOL : C.HEAT);
+        }
+    }
+
     // setTargetTemperature is inherited from HeatingSystem: it already reverts to
     // lastConfirmedTemperature on failure, so no override is needed here.
 

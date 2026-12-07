@@ -15,7 +15,7 @@ vi.mock('../src/Platform', () => ({
 import AtlanticZone from '../src/mappers/HeatingSystem/AtlanticPassAPCHeatingAndCoolingZone';
 import HeatingSystem from '../src/mappers/HeatingSystem';
 import WaterHeatingSystem from '../src/mappers/WaterHeatingSystem';
-import { FakePlatform, FakeDevice, FakeCharacteristic } from './helpers';
+import { FakePlatform, FakeDevice, FakeCharacteristic, FakeHapStatusError } from './helpers';
 
 function makeZone(deviceOpts = {}) {
     const platform = new FakePlatform();
@@ -519,5 +519,123 @@ describe('WaterHeatingSystem', () => {
         const mapper = new WaterHeatingSystem(platform as any, {} as any, device as any) as any;
         expect(mapper.MIN_TEMP).toBe(40);
         expect(mapper.MAX_TEMP).toBe(65);
+    });
+});
+
+describe('Turning a PassAPC zone on when the cloud rejects the command (Error 502)', () => {
+    const CommunicationFailure = -70402;
+
+    function makeFailingZone() {
+        const { zone, device } = makeZone({
+            states: { 'core:HeatingOnOffState': 'off' },
+            commands: ['setHeatingOnOffState'],
+        });
+        zone.targetState = new FakeCharacteristic('TargetHeatingCoolingState', 0); // OFF
+        zone.currentState = new FakeCharacteristic('CurrentHeatingCoolingState', 0);
+        zone.targetTemperature = new FakeCharacteristic('TargetTemperature', 17);
+        zone.lastConfirmedTemperature = 17;
+        zone.prog = { value: false };
+        return { zone, device };
+    }
+
+    it('sends on + manu in one command', () => {
+        const { zone } = makeFailingZone();
+        const commands = zone.getTargetStateCommands(1);
+        expect(commands.map((c: any) => [c.name, c.parameters])).toEqual([
+            ['setHeatingOnOffState', ['on']],
+            ['setPassAPCHeatingMode', ['manu']],
+        ]);
+    });
+
+    it('puts OFF back on the tile when the command never started', async () => {
+        const { zone } = makeFailingZone();
+        vi.spyOn(zone, 'executeCommands').mockRejectedValue(CommunicationFailure);
+
+        await expect(zone.setTargetState(1)).rejects.toBe(CommunicationFailure);
+
+        expect(zone.targetState.updates).toEqual([0]);
+    });
+
+    it('reports the failure to HomeKit when it happens before HomeKit stops waiting', async () => {
+        const { zone } = makeFailingZone();
+        vi.spyOn(zone, 'executeCommands').mockRejectedValue(CommunicationFailure);
+
+        const answer = zone.answerHomeKit(zone.setTargetState(1), 'setTargetState');
+
+        await expect(answer).rejects.toBeInstanceOf(FakeHapStatusError);
+        await expect(answer).rejects.toMatchObject({ hapStatus: CommunicationFailure });
+        expect(zone.targetState.value).toBe(0);
+    });
+
+    it('answers HomeKit in time, then puts OFF back when the command fails later', async () => {
+        vi.useFakeTimers();
+        try {
+            const { zone } = makeFailingZone();
+            let fail!: (error: unknown) => void;
+            vi.spyOn(zone, 'executeCommands').mockReturnValue(new Promise((_, reject) => {
+                fail = reject;
+            }));
+
+            const answer = zone.answerHomeKit(zone.setTargetState(1), 'setTargetState');
+            await vi.advanceTimersByTimeAsync(zone.HOMEKIT_ANSWER_DELAY);
+            await expect(answer).resolves.toBeUndefined();
+            zone.targetState.value = 1; // HomeKit applied the write
+
+            fail(CommunicationFailure);
+            await vi.advanceTimersByTimeAsync(0);
+
+            expect(zone.targetState.value).toBe(0);
+            expect(zone.platform.log.warn).toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('answers HomeKit without error when the command starts', async () => {
+        const { zone } = makeFailingZone();
+        vi.spyOn(zone, 'executeCommands').mockResolvedValue(new EventEmitter() as any);
+
+        await expect(zone.answerHomeKit(zone.setTargetState(1), 'setTargetState')).resolves.toBeUndefined();
+        expect(zone.targetState.updates).toEqual([]);
+    });
+
+    it('shows HEAT again (not the current state) when turning a running zone off fails', async () => {
+        const { zone, device } = makeFailingZone();
+        device.set('core:HeatingOnOffState', 'on');
+        zone.targetState.value = 1;
+        zone.currentState.value = 0; // setpoint reached: not heating right now
+        const action = new EventEmitter();
+        vi.spyOn(zone, 'executeCommands').mockResolvedValue(action as any);
+
+        await zone.setTargetState(0);
+        action.emit('update', 'FAILED', { failureType: 'CANCELLED' });
+
+        expect(zone.targetState.updates).toEqual([1]);
+    });
+
+    it('lets the setpoint through once the tile shows the real mode again', async () => {
+        const { zone, device } = makeFailingZone();
+        device.set('core:HeatingOnOffState', 'on');
+        zone.targetState.value = 0; // HomeKit kept the failed OFF
+        const execute = vi.spyOn(zone, 'executeCommands')
+            .mockRejectedValueOnce(CommunicationFailure)
+            .mockResolvedValue(new EventEmitter() as any);
+        await expect(zone.setTargetState(0)).rejects.toBe(CommunicationFailure);
+
+        await zone.setTargetTemperature(20.5);
+
+        expect(execute).toHaveBeenCalledTimes(2); // the failed OFF, then the setpoint
+    });
+
+    it('reverts the setpoint when its command never started', async () => {
+        const { zone, device } = makeFailingZone();
+        device.set('core:HeatingOnOffState', 'on');
+        zone.targetState.value = 1;
+        zone.targetTemperature.value = 21;
+        vi.spyOn(zone, 'executeCommands').mockRejectedValue(CommunicationFailure);
+
+        await expect(zone.setTargetTemperature(21)).rejects.toBe(CommunicationFailure);
+
+        expect(zone.targetTemperature.value).toBe(17);
     });
 });
