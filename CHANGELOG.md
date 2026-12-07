@@ -4,6 +4,18 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.27
+
+- When the cloud answers a gateway error (`Error 502`, 503 or 504), the plugin
+  logs in again and sends the request once more. The cloud ties a login
+  session to one of its servers: when that server goes down, every request of
+  the session gets a 502, for hours, until a new login (which restarting the
+  plugin did). Observed on 7 December 2026: every command failed with
+  `Error 502` from 11:04 until the plugin was restarted at 17:18. The new
+  login happens at most once a minute, so that a real cloud outage does not
+  turn into a series of logins. Event polling does not log in again by itself,
+  but the next command or periodic refresh does.
+
 ## 1.0.26
 
 - A command the cloud answers with a gateway error (`Error 502`, 503 or 504)
