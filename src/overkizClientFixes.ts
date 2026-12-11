@@ -1,5 +1,5 @@
 import ApiClient from 'overkiz-client/dist/ApiClient';
-import { logger } from 'overkiz-client/dist/Client';
+import OverkizClient, { logger } from 'overkiz-client/dist/Client';
 
 /**
  * Fixes to overkiz-client's ApiClient, applied when the plugin loads.
@@ -82,4 +82,90 @@ export function applyOverkizClientFixes(target: { prototype: object } = ApiClien
             throw error;
         }
     };
+}
+
+/**
+ * Fixes to overkiz-client's event polling (Client), which brings the results of
+ * the commands. When polling fails, the library waits before the next try, and
+ * doubles that wait at each failure with no limit: after a network outage
+ * (4 x EAI_AGAIN) followed by a 401, it waited 160 s while holding the poller.
+ * The commands sent right after the outage got no result during that time and
+ * ended TIMED_OUT after 2 minutes (observed on 11 December 2026, 21:10).
+ *
+ *  - The wait is capped at PollingErrorMaxWait.
+ *  - After a 401 (session expired) there is no wait: the session is gone, the
+ *    library has stopped polling and registers a new listener next, which logs
+ *    in again at once.
+ *  - A command sent while the poller waits ends the wait, so that its result
+ *    is fetched as soon as the cloud answers again.
+ *
+ * Commands themselves already wait for the new login: every request waits for
+ * the pending login before it is sent (ApiClient.connect).
+ */
+
+export const PollingErrorMaxWait = 60_000;
+
+const PollingApplied = Symbol.for('homebridge-tahoma-mk.overkizPollingFixes');
+
+interface IClientInternals {
+    eventPollingPeriod?: number;
+    pollingErrorLockDuration?: number;
+    pollingBackoff?: boolean;
+    wakePoller?: () => void;
+}
+
+type TClientMethod = (this: IClientInternals, ...args: Array<unknown>) => Promise<unknown>;
+
+export function applyOverkizPollingFixes(target: { prototype: object } = OverkizClient) {
+    const prototype = target.prototype as Record<string, TClientMethod> & { [PollingApplied]?: boolean };
+    if (prototype[PollingApplied] || typeof prototype.fetchEvents !== 'function' || typeof prototype.delay !== 'function') {
+        return;
+    }
+    prototype[PollingApplied] = true;
+
+    const fetchEvents = prototype.fetchEvents;
+    const delay = prototype.delay;
+    const execute = prototype.execute;
+
+    prototype.fetchEvents = async function (this: IClientInternals, ...args) {
+        this.pollingBackoff = true;
+        try {
+            return await fetchEvents.apply(this, args);
+        } finally {
+            this.pollingBackoff = false;
+        }
+    };
+
+    prototype.delay = function (this: IClientInternals, duration) {
+        // Only the wait fetchEvents makes after a polling error, not the others
+        // (execute waits 10 s when the execution queue is full).
+        const isPollingBackoff = this.pollingBackoff
+            && duration === (this.pollingErrorLockDuration ?? 0) * 1000;
+        if (!isPollingBackoff) {
+            return delay.call(this, duration);
+        }
+        if (this.eventPollingPeriod === 0) {
+            // Disconnected (401): polling is stopped until the new login.
+            return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+            const done = () => {
+                clearTimeout(timer);
+                if (this.wakePoller === done) {
+                    this.wakePoller = undefined;
+                }
+                resolve();
+            };
+            const timer = setTimeout(done, Math.min(Number(duration), PollingErrorMaxWait));
+            this.wakePoller = done;
+        });
+    };
+
+    if (typeof execute === 'function') {
+        prototype.execute = async function (this: IClientInternals, ...args) {
+            const execId = await execute.apply(this, args);
+            this.wakePoller?.();
+            return execId;
+        };
+    }
 }
