@@ -92,12 +92,16 @@ export default class AtlanticPassAPCHeatingAndCoolingZone extends HeatingSystem 
         switch (name) {
             case 'core:TemperatureState':
                 this.onTemperatureUpdate(value);
+                // The room warming up or cooling down changes whether the zone
+                // is heating: HomeKit colors the tile from the current state.
+                this.updateCurrentState();
                 break;
             case 'core:TargetTemperatureState':
                 if (value >= this.MIN_TEMP) {
                     this.lastConfirmedTemperature = value;
                     this.targetTemperature?.updateValue(value);
                 }
+                this.updateCurrentState();
                 break;
             case 'core:CoolingTargetTemperatureState':
             case 'core:HeatingTargetTemperatureState':
@@ -136,24 +140,8 @@ export default class AtlanticPassAPCHeatingAndCoolingZone extends HeatingSystem 
 
         if (this.device.get(`core:${heatingCooling}OnOffState`) === 'off') {
             targetState = Characteristics.TargetHeatingCoolingState.OFF;
-            this.currentState?.updateValue(Characteristics.CurrentHeatingCoolingState.OFF);
         } else {
-            targetTemperature = this.device.get(`core:${heatingCooling}TargetTemperatureState`) ||
-                this.device.get('core:TargetTemperatureState');
-            const currentTemperature = this.currentTemperature?.value || targetTemperature;
-            if (heatingCooling === 'Heating') {
-                if (currentTemperature >= (targetTemperature + 0.5)) {
-                    this.currentState?.updateValue(Characteristics.CurrentHeatingCoolingState.OFF);
-                } else {
-                    this.currentState?.updateValue(Characteristics.CurrentHeatingCoolingState.HEAT);
-                }
-            } else {
-                if (currentTemperature <= (targetTemperature - 0.5)) {
-                    this.currentState?.updateValue(Characteristics.CurrentHeatingCoolingState.OFF);
-                } else {
-                    this.currentState?.updateValue(Characteristics.CurrentHeatingCoolingState.COOL);
-                }
-            }
+            targetTemperature = this.readTargetTemperature();
             targetState = activeMode;
         }
 
@@ -163,8 +151,6 @@ export default class AtlanticPassAPCHeatingAndCoolingZone extends HeatingSystem 
             this.prog?.updateValue(false);
         }
 
-
-
         if (this.targetState !== undefined && targetState !== undefined && this.isIdle) {
             this.targetState.updateValue(targetState);
         }
@@ -173,6 +159,45 @@ export default class AtlanticPassAPCHeatingAndCoolingZone extends HeatingSystem 
             this.lastConfirmedTemperature = targetTemperature;
             this.targetTemperature.updateValue(targetTemperature);
         }
+
+        // After the setpoint above, so the color compares against the value shown.
+        this.updateCurrentState();
+    }
+
+    /**
+     * Whether the zone is heating (or cooling) right now. HomeKit colors the
+     * tile from this value alone: orange for HEAT, blue for COOL, plain for OFF.
+     *
+     * The zone exposes no state telling whether it is really running, so this is
+     * read from the room temperature against the setpoint shown on the tile: a
+     * zone that is on heats while the room is below its setpoint, and is idle
+     * once it reaches it. Recomputed whenever the temperature, the setpoint or
+     * the on/off state changes. Before, it was only recomputed on a setpoint or
+     * mode change, so a zone that had been heating stayed orange as the room
+     * warmed past its setpoint.
+     */
+    protected updateCurrentState() {
+        if (!this.currentState) {
+            return;
+        }
+        const C = Characteristics.CurrentHeatingCoolingState;
+        const mode = this.getHeatingCooling();
+        if (this.device.get(`core:${mode}OnOffState`) === 'off') {
+            this.currentState.updateValue(C.OFF);
+            return;
+        }
+        const running = mode === 'Cooling' ? C.COOL : C.HEAT;
+        const shown = Number(this.targetTemperature?.value);
+        const target = shown >= this.MIN_TEMP ? shown : this.readTargetTemperature();
+        const current = Number(this.currentTemperature?.value);
+        // No room temperature yet (0 is the HomeKit default, never a real room
+        // reading for a zone that is on) or no setpoint: the zone is on, show it running.
+        if (!current || target === undefined || Number.isNaN(target)) {
+            this.currentState.updateValue(running);
+            return;
+        }
+        const active = mode === 'Cooling' ? current > target : current < target;
+        this.currentState.updateValue(active ? running : C.OFF);
     }
 
     /**

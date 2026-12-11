@@ -240,6 +240,86 @@ describe('AtlanticPassAPCHeatingAndCoolingZone.computeStates', () => {
     });
 });
 
+describe('AtlanticPassAPCHeatingAndCoolingZone current state (tile color)', () => {
+    function zoneOn(states = {}) {
+        const { zone } = makeZone({
+            states: { 'core:HeatingOnOffState': 'on', 'core:HeatingTargetTemperatureState': 17, ...states },
+        });
+        zone.currentState = new FakeCharacteristic('CurrentHeatingCoolingState');
+        zone.targetState = new FakeCharacteristic('TargetHeatingCoolingState');
+        zone.targetTemperature = new FakeCharacteristic('TargetTemperature', 17);
+        zone.currentTemperature = new FakeCharacteristic('CurrentTemperature', 16);
+        return zone;
+    }
+
+    it('turns idle when the room warms past the setpoint, without any setpoint or mode change', () => {
+        // Bureau Max, 12 December 2026: on, 17 asked, 18.5 in the room, tile still orange.
+        const zone = zoneOn();
+        zone.computeStates();
+        expect(zone.currentState.value).toBe(1); // 16 < 17: heating
+        zone.onStateChanged('core:TemperatureState', 18.5);
+        expect(zone.currentTemperature.value).toBe(18.5);
+        expect(zone.currentState.value).toBe(0); // idle: plain tile
+    });
+
+    it('heats again when the room falls below the setpoint', () => {
+        const zone = zoneOn();
+        zone.onStateChanged('core:TemperatureState', 18.5);
+        expect(zone.currentState.value).toBe(0);
+        zone.onStateChanged('core:TemperatureState', 16.5);
+        expect(zone.currentState.value).toBe(1);
+    });
+
+    it('is idle as soon as the room reaches the setpoint (no extra half degree)', () => {
+        const zone = zoneOn();
+        zone.onStateChanged('core:TemperatureState', 17);
+        expect(zone.currentState.value).toBe(0);
+    });
+
+    it('follows a setpoint reported as core:TargetTemperatureState', () => {
+        const zone = zoneOn();
+        zone.onStateChanged('core:TemperatureState', 18.5);
+        expect(zone.currentState.value).toBe(0);
+        zone.onStateChanged('core:TargetTemperatureState', 20);
+        expect(zone.currentState.value).toBe(1);
+    });
+
+    it('compares numbers even when the setpoint arrives as a string', () => {
+        const zone = zoneOn({ 'core:HeatingTargetTemperatureState': '17' });
+        zone.targetTemperature.value = 0; // nothing shown yet
+        zone.currentTemperature.value = 18.5;
+        zone.updateCurrentState();
+        expect(zone.currentState.value).toBe(0);
+    });
+
+    it('shows the zone running while no room temperature is known yet', () => {
+        const zone = zoneOn();
+        zone.currentTemperature.value = 0;
+        zone.updateCurrentState();
+        expect(zone.currentState.value).toBe(1);
+    });
+
+    it('is plain when the zone is off, whatever the temperature', () => {
+        const zone = zoneOn({ 'core:HeatingOnOffState': 'off' });
+        zone.onStateChanged('core:TemperatureState', 12);
+        expect(zone.currentState.value).toBe(0);
+    });
+
+    it('cools only while the room is above the setpoint', () => {
+        const { zone } = makeZone({
+            parentStates: { 'io:PassAPCOperatingModeState': 'cooling' },
+            states: { 'core:CoolingOnOffState': 'on', 'core:CoolingTargetTemperatureState': 24 },
+        });
+        zone.currentState = new FakeCharacteristic('CurrentHeatingCoolingState');
+        zone.targetTemperature = new FakeCharacteristic('TargetTemperature', 24);
+        zone.currentTemperature = new FakeCharacteristic('CurrentTemperature', 26);
+        zone.updateCurrentState();
+        expect(zone.currentState.value).toBe(2); // COOL
+        zone.onStateChanged('core:TemperatureState', 23);
+        expect(zone.currentState.value).toBe(0);
+    });
+});
+
 describe('setTargetTemperature while the zone is off', () => {
     function withCharacteristics(mapper: any, targetState: number) {
         mapper.targetState = new FakeCharacteristic('TargetHeatingCoolingState', targetState);

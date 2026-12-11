@@ -245,6 +245,11 @@ export default abstract class Mapper {
                 } else if (state === ExecutionState.TIMED_OUT) {
                     this.warn(commandName, state);
                     this.resyncStates();
+                } else if (terminal) {
+                    // The cloud closed the execution on a state that is neither
+                    // COMPLETED nor FAILED: log it, or the command seems to end
+                    // with no outcome at all.
+                    this.info(commandName, state, '(final)');
                 } else {
                     // INITIALIZED / NOT_TRANSMITTED / TRANSMITTED / IN_PROGRESS — transient.
                     this.debug(commandName, state);

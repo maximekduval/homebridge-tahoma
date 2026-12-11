@@ -4,6 +4,23 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.30
+
+- The tile of an Atlantic PassAPC zone is orange only while the zone is
+  heating (blue while cooling). HomeKit colors the tile from the current
+  heating state, which the plugin derives from the room temperature and the
+  setpoint, since the zone does not report whether it is running. It was only
+  recomputed when the setpoint or the mode changed, so a zone that had been
+  heating stayed orange as the room warmed past its setpoint (seen on 12
+  December 2026: Bureau Max on, setpoint 17, 18.5 in the room). It is now also
+  recomputed when the room temperature changes, and when the setpoint is
+  reported as `core:TargetTemperatureState`.
+- The zone counts as heating while the room is below its setpoint, and idle as
+  soon as it reaches it. Before, it stayed orange up to half a degree above
+  the setpoint. Values reported as text are compared as numbers.
+- An execution the cloud closes on a state other than `COMPLETED` or `FAILED`
+  is now logged, so a command no longer seems to end with no outcome.
+
 ## 1.0.29
 
 - A setpoint chosen in several quick steps is sent once, with the last value.
