@@ -4,6 +4,38 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.29
+
+- A setpoint chosen in several quick steps is sent once, with the last value.
+  HomeKit writes each value right away, so choosing 19 then 18.5 a second
+  later sent two commands to the same zone, which made the device answer
+  `DEVICE_DEFECT`. The plugin now waits 1.5 seconds after the last change
+  (0.5 second before), and only sends that value.
+- A heating device gets one command at a time. A command written while the
+  previous one of the same device is still running waits until it ends (30
+  seconds at most), and a value written during that wait replaces the waiting
+  one. Before, both went out together and both failed (seen on 10 December
+  2026, 11:42: a retry of 20.5 and a new 18.5 sent in the same second, both
+  `DEVICE_DEFECT`, then 18.5 retried until 11:42:52).
+- A retry of an old setpoint stops as soon as a new value is written in
+  HomeKit, and no longer when that new value is sent at the end of the 1.5
+  seconds: a retry due in between went out with the old value.
+- A setpoint that times out (`TIMED_OUT`) is checked: the plugin reads the
+  setpoint the device really has and sends the value once more if it is not
+  the one asked. If it is, nothing is sent. Before, only HomeKit was updated,
+  and a setpoint that was lost stayed lost.
+- Event polling no longer stays stopped for minutes after a network outage.
+  overkiz-client doubles its wait after each polling error with no limit: after
+  4 DNS errors (`EAI_AGAIN`) and a `401`, it waited 160 seconds, and the
+  commands sent right after the outage never got their result and ended
+  `TIMED_OUT` (11 December 2026, 21:10). The wait is now capped at 60 seconds,
+  there is none after a `401` (the plugin logs in again at once), and a
+  command sent during the wait ends it. Commands already waited for the new
+  login before being sent; this has not changed.
+- Two values debounced on the same accessory (for example the position and
+  the slats angle of a venetian blind) no longer cancel each other: each has
+  its own delay.
+
 ## 1.0.28
 
 - Fix the update failing with `The patches for overkiz-client have changed`

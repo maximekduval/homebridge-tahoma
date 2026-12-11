@@ -7,7 +7,9 @@ import { GREY } from './colors';
 export default abstract class Mapper {
     protected log: Logger;
     private postponeTimer;
-    private debounceTimer;
+    // One pending timer per debounced task, so that debouncing one value (e.g.
+    // the slats angle) never drops a pending other one (e.g. the position).
+    private readonly debounceTimers = new Map<unknown, ReturnType<typeof setTimeout>>();
     protected stateless = false;
     private executionId;
     private actionPromise;
@@ -17,6 +19,16 @@ export default abstract class Mapper {
     // overwriting a value the user just set).
     private inFlight = 0;
     protected expectedStates: Array<string> = [];
+
+    // When true, an execution of this device waits until the previous one has
+    // ended before it starts (see executeCommands). Off by default: a shutter
+    // "stop" must go out at once, while it is moving.
+    protected SERIALIZE_EXECUTIONS = false;
+    // Longest wait for the previous execution, so that an execution whose end
+    // was never reported cannot hold the next ones back for long.
+    protected readonly SERIALIZE_MAX_WAIT = 30_000;
+    // Resolves when the last execution started by this mapper has ended.
+    private lastExecutionEnded: Promise<void> = Promise.resolve();
 
     constructor(
         protected readonly platform: Platform,
@@ -106,19 +118,25 @@ export default abstract class Mapper {
         }
     }
 
-    protected debounce(task, immediate: Array<CharacteristicValue> = []) {
+    /**
+     * Send only the last value written within `delay` ms. A value listed in
+     * `immediate` is sent at once and cancels the pending one.
+     */
+    protected debounce(task, immediate: Array<CharacteristicValue> = [], delay = 500) {
         return async (value: CharacteristicValue) => {
-            if (this.debounceTimer !== null) {
-                clearTimeout(this.debounceTimer);
+            const pending = this.debounceTimers.get(task);
+            if (pending !== undefined) {
+                clearTimeout(pending);
+                this.debounceTimers.delete(task);
             }
             if (immediate.includes(value)) {
                 await task.bind(this, value)();
-            } else {
-                this.debounceTimer = setTimeout(async () => {
-                    this.debounceTimer = null;
-                    task.bind(this, value)().catch((err) => this.error('Command failed:', err));
-                }, 500);
+                return;
             }
+            this.debounceTimers.set(task, setTimeout(() => {
+                this.debounceTimers.delete(task);
+                task.bind(this, value)().catch((err) => this.error('Command failed:', err));
+            }, delay));
         };
     }
 
@@ -158,15 +176,46 @@ export default abstract class Mapper {
             this.mergeCommands(this.actionPromise.action, commandList);
         } else {
             this.inFlight++;
+            const previousExecutionEnded = this.lastExecutionEnded;
+            let markEnded!: () => void;
+            this.lastExecutionEnded = new Promise<void>((resolve) => {
+                markEnded = resolve;
+            });
+            let settled = false;
+            // Safety net: if the gateway connection drops mid-execution and no
+            // terminal event ever arrives, release the in-flight guard so the
+            // mapper can re-sync instead of being stuck "busy" forever. The
+            // overkiz-client EXEC_TIMEOUT also emits TIMED_OUT eventually, so
+            // this is belt-and-suspenders.
+            let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+            const settle = () => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                if (safetyTimer !== null) {
+                    clearTimeout(safetyTimer);
+                    safetyTimer = null;
+                }
+                this.inFlight = Math.max(0, this.inFlight - 1);
+                markEnded();
+            };
+
             this.actionPromise = new Promise((resolve, reject) => {
                 setTimeout(async () => {
                     try {
+                        if (this.SERIALIZE_EXECUTIONS) {
+                            // Commands written meanwhile keep merging into this
+                            // action (latest value wins), so only the last one
+                            // goes out once the device is free.
+                            await this.waitForExecution(previousExecutionEnded);
+                        }
                         this.executionId = await this.platform.executeAction(label, this.actionPromise.action, highPriority, standalone);
                         resolve(this.actionPromise.action);
                     } catch (error: any) {
                         // The execution never started, so no terminal event will
                         // arrive to release the in-flight slot: release it here.
-                        this.inFlight = Math.max(0, this.inFlight - 1);
+                        settle();
                         this.error(commandName + ' ' + error.message);
                         reject(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
                     }
@@ -180,13 +229,6 @@ export default abstract class Mapper {
             // leak warning.
             action.setMaxListeners(0);
             this.actionPromise.action = action;
-            let settled = false;
-            // Safety net: if the gateway connection drops mid-execution and no
-            // terminal event ever arrives, release the in-flight guard so the
-            // mapper can re-sync instead of being stuck "busy" forever. The
-            // overkiz-client EXEC_TIMEOUT also emits TIMED_OUT eventually, so
-            // this is belt-and-suspenders.
-            let safetyTimer: ReturnType<typeof setTimeout> | null = null;
             action.on('update', (state, event) => {
                 // Overkiz marks a truly final transition with timeToNextState === -1.
                 // NOT_TRANSMITTED is NOT a failure: it is an intermediate step of the
@@ -212,24 +254,39 @@ export default abstract class Mapper {
                     return;
                 }
                 if (terminal) {
-                    if (safetyTimer !== null) {
-                        clearTimeout(safetyTimer);
-                        safetyTimer = null;
-                    }
-                    settled = true;
-                    this.inFlight = Math.max(0, this.inFlight - 1);
+                    settle();
                 } else if (safetyTimer === null) {
                     safetyTimer = setTimeout(() => {
                         if (!settled) {
-                            settled = true;
-                            this.inFlight = Math.max(0, this.inFlight - 1);
                             this.debug(commandName, 'no terminal event from gateway, releasing in-flight guard');
+                            settle();
                         }
                     }, 60_000);
                 }
             });
         }
         return this.actionPromise;
+    }
+
+    /**
+     * Wait until the previous execution of this device has ended, at most
+     * SERIALIZE_MAX_WAIT. Two executions running on the same device at once
+     * make the device answer DEVICE_DEFECT or DATA_TRANSPORT_SERVICE_ERROR to
+     * both (seen on Atlantic PassAPC zones when a retry of an old setpoint and
+     * a new setpoint went out in the same second).
+     */
+    private async waitForExecution(ended: Promise<void>) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+            ended.then(() => 'ended' as const),
+            new Promise<'timeout'>((resolve) => {
+                timer = setTimeout(() => resolve('timeout'), this.SERIALIZE_MAX_WAIT);
+            }),
+        ]);
+        clearTimeout(timer);
+        if (outcome === 'timeout') {
+            this.debug('previous command still running after', this.SERIALIZE_MAX_WAIT / 1000, 's, sending anyway');
+        }
     }
 
     /**

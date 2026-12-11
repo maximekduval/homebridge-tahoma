@@ -26,6 +26,14 @@ export default class HeatingSystem extends Mapper {
 
     protected consumption: Characteristic | undefined;
 
+    // A heating device handles one command at a time: a second one sent while
+    // the first runs makes both fail (DEVICE_DEFECT, DATA_TRANSPORT_SERVICE_ERROR).
+    protected SERIALIZE_EXECUTIONS = true;
+    // Only the last setpoint written within this delay is sent. Choosing 19
+    // then 18.5 a second later sends 18.5 alone, instead of two commands that
+    // collide on the device.
+    protected readonly TARGET_TEMPERATURE_DEBOUNCE = 1_500;
+
     protected derogationDuration;
     protected comfortTemperature;
     protected ecoTemperature;
@@ -87,7 +95,7 @@ export default class HeatingSystem extends Mapper {
         // the whole accessory; a later failure puts the real mode back on the
         // tile (see setTargetState).
         this.targetState?.onSet((value) => this.answerHomeKit(this.setTargetState(value), 'setTargetState'));
-        this.targetTemperature?.onSet(this.debounce(this.setTargetTemperature));
+        this.targetTemperature?.onSet((value) => this.onTargetTemperatureWrite(value));
         return service;
     }
 
@@ -254,7 +262,20 @@ export default class HeatingSystem extends Mapper {
     // right after the OFF, which would overwrite the zone's real setpoint.
     protected IGNORE_TEMPERATURE_WHEN_OFF = false;
 
-    protected async setTargetTemperature(value, attempt = 0) {
+    private sendTargetTemperature?: (value: CharacteristicValue) => Promise<void>;
+
+    /**
+     * HomeKit wrote a setpoint. The new value replaces the older ones as soon as
+     * it is written, not when the debounce sends it: a retry of an older
+     * setpoint due in the meantime must not go out.
+     */
+    protected onTargetTemperatureWrite(value: CharacteristicValue): Promise<void> {
+        this.targetTemperatureCommandId++;
+        this.sendTargetTemperature ??= this.debounce(this.setTargetTemperature, [], this.TARGET_TEMPERATURE_DEBOUNCE);
+        return this.sendTargetTemperature(value);
+    }
+
+    protected async setTargetTemperature(value, attempt = 0, resentAfterTimeout = false) {
         if (this.IGNORE_TEMPERATURE_WHEN_OFF && this.targetState?.value === Characteristics.TargetHeatingCoolingState.OFF) {
             this.info('setTargetTemperature ignored, the zone is off:', value);
             if (this.lastConfirmedTemperature !== undefined) {
@@ -285,14 +306,60 @@ export default class HeatingSystem extends Mapper {
                             this.debug('setTargetTemperature retry dropped, replaced by a newer command');
                             return;
                         }
-                        this.setTargetTemperature(value, attempt + 1).catch(e => this.error('setTargetTemperature retry failed:', e));
+                        this.setTargetTemperature(value, attempt + 1, resentAfterTimeout)
+                            .catch(e => this.error('setTargetTemperature retry failed:', e));
                     }, delay);
                 } else if (this.lastConfirmedTemperature !== undefined) {
                     this.warn('setTargetTemperature failed, reverting to', this.lastConfirmedTemperature);
                     this.targetTemperature?.updateValue(this.lastConfirmedTemperature);
                 }
+            } else if (state === ExecutionState.TIMED_OUT && !resentAfterTimeout
+                && commandId === this.targetTemperatureCommandId) {
+                this.checkTargetTemperatureAfterTimeout(value, commandId)
+                    .catch(e => this.error('setTargetTemperature resend failed:', e));
             }
         });
+    }
+
+    /**
+     * The setpoint the device really has, as last read from the cloud, or
+     * undefined when the device does not report it.
+     */
+    protected readTargetTemperature(): number | undefined {
+        const value = this.device.get('core:TargetTemperatureState');
+        return value === undefined || value === null ? undefined : Number(value);
+    }
+
+    /**
+     * A setpoint that timed out (TIMED_OUT: no confirmation within 2 minutes,
+     * e.g. while the connection to the cloud was being restored) may or may not
+     * have reached the device. Read the states back (the read Mapper already
+     * starts for HomeKit, shared) and send the setpoint once more only when the
+     * device does not have it. Never more than once: a second timeout only
+     * updates HomeKit to the real value.
+     */
+    private async checkTargetTemperatureAfterTimeout(value, commandId: number) {
+        try {
+            await this.platform.resyncDeviceStates();
+        } catch (error: any) {
+            this.debug('setTargetTemperature not checked after the timeout, states could not be read:',
+                error?.message ?? error);
+            return;
+        }
+        if (commandId !== this.targetTemperatureCommandId) {
+            return; // a newer setpoint was written meanwhile
+        }
+        const applied = this.readTargetTemperature();
+        if (applied === undefined) {
+            return;
+        }
+        if (Math.abs(applied - Number(value)) < 0.25) {
+            this.info(`setTargetTemperature ${value} applied despite the timeout`);
+            return;
+        }
+        this.warn(`setTargetTemperature ${value} not applied after the timeout (device at ${applied}), sending it again`);
+        this.targetTemperature?.updateValue(value);
+        await this.setTargetTemperature(value, 0, true);
     }
 
     protected getOnCommands(value): Command | Array<Command> | undefined {

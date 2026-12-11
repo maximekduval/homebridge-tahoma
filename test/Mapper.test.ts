@@ -321,3 +321,127 @@ describe('Mapper.executeCommands — NOT_TRANSMITTED is transient', () => {
         expect(mapper.isIdle).toBe(true);
     });
 });
+
+describe('Mapper.debounce', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    class DebouncingMapper extends TestMapper {
+        sent: Array<[string, unknown]> = [];
+        async setA(value: unknown) {
+            this.sent.push(['a', value]);
+        }
+
+        async setB(value: unknown) {
+            this.sent.push(['b', value]);
+        }
+
+        a = this.debounce(this.setA, [], 1_500);
+        b = this.debounce(this.setB);
+    }
+
+    it('sends only the last value written within the delay', async () => {
+        const mapper = new DebouncingMapper(new FakePlatform() as any, {} as any, new FakeDevice() as any);
+
+        await mapper.a(19);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await mapper.a(18.5);
+        await vi.advanceTimersByTimeAsync(1_499);
+        expect(mapper.sent).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(mapper.sent).toEqual([['a', 18.5]]);
+    });
+
+    it('keeps a pending value of another task', async () => {
+        const mapper = new DebouncingMapper(new FakePlatform() as any, {} as any, new FakeDevice() as any);
+
+        await mapper.a(20);
+        await mapper.b(45);
+        await vi.advanceTimersByTimeAsync(1_500);
+
+        expect(mapper.sent).toEqual([['b', 45], ['a', 20]]);
+    });
+});
+
+describe('Mapper.executeCommands — one execution at a time per device', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    function makeSerialMapper() {
+        const made = makeMapper();
+        (made.mapper as any).SERIALIZE_EXECUTIONS = true;
+        return made;
+    }
+
+    it('waits until the previous execution of the device has ended', async () => {
+        const { platform, mapper } = makeSerialMapper();
+
+        const first = mapper.exec(new Command('setTargetTemperature', [20.5]));
+        await vi.advanceTimersByTimeAsync(100);
+        const firstAction = await first;
+        mapper.exec(new Command('setTargetTemperature', [18.5]));
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(platform.executeAction).toHaveBeenCalledTimes(1);
+
+        firstAction.emit('update', ExecutionState.FAILED, { failureType: 'DEVICE_DEFECT' });
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(platform.executeAction).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends only the latest value written while it waits', async () => {
+        const { platform, mapper } = makeSerialMapper();
+
+        const first = mapper.exec(new Command('setTargetTemperature', [20.5]));
+        await vi.advanceTimersByTimeAsync(100);
+        const firstAction = await first;
+        const second = mapper.exec(new Command('setTargetTemperature', [19]));
+        await vi.advanceTimersByTimeAsync(1_000);
+        mapper.exec(new Command('setTargetTemperature', [18.5]));
+        firstAction.emit('update', ExecutionState.COMPLETED, { timeToNextState: -1 });
+        const secondAction = await second;
+
+        expect(platform.executeAction).toHaveBeenCalledTimes(2);
+        expect(secondAction.commands.map((c) => c.parameters)).toEqual([[18.5]]);
+    });
+
+    it('sends anyway when the previous execution never reports its end', async () => {
+        const { platform, mapper } = makeSerialMapper();
+
+        const first = mapper.exec(new Command('a'));
+        await vi.advanceTimersByTimeAsync(100);
+        await first;
+        mapper.exec(new Command('b'));
+        await vi.advanceTimersByTimeAsync(29_000);
+        expect(platform.executeAction).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1_100);
+
+        expect(platform.executeAction).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not wait after an execution that never started', async () => {
+        const { platform, mapper } = makeSerialMapper();
+        platform.executeAction.mockRejectedValueOnce(new Error('Error 502'));
+
+        const first = mapper.exec(new Command('a')).catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(100);
+        await first;
+        mapper.exec(new Command('b'));
+        await vi.advanceTimersByTimeAsync(100);
+
+        expect(platform.executeAction).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not wait on mappers that did not opt in', async () => {
+        const { platform, mapper } = makeMapper();
+
+        const first = mapper.exec(new Command('down'));
+        await vi.advanceTimersByTimeAsync(100);
+        await first;
+        mapper.exec(new Command('stop'));
+        await vi.advanceTimersByTimeAsync(100);
+
+        expect(platform.executeAction).toHaveBeenCalledTimes(2);
+    });
+});

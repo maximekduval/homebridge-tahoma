@@ -76,9 +76,7 @@ export default class AtlanticPassAPCHeatingAndCoolingZone extends HeatingSystem 
     protected registerMainService() {
         const service = super.registerMainService();
         this.targetTemperature?.onGet(() => {
-            const heatingCooling = this.getHeatingCooling();
-            const temp = this.device.get(`core:${heatingCooling}TargetTemperatureState`)
-                      || this.device.get('core:TargetTemperatureState');
+            const temp = this.readTargetTemperature();
             if (temp !== undefined && temp >= this.MIN_TEMP) {
                 return temp;
             }
@@ -191,6 +189,13 @@ export default class AtlanticPassAPCHeatingAndCoolingZone extends HeatingSystem 
         } else {
             this.targetState?.updateValue(heatingCooling === 'Cooling' ? C.COOL : C.HEAT);
         }
+    }
+
+    protected readTargetTemperature(): number | undefined {
+        const heatingCooling = this.getHeatingCooling();
+        const temp = this.device.get(`core:${heatingCooling}TargetTemperatureState`)
+                  || this.device.get('core:TargetTemperatureState');
+        return temp === undefined || temp === null ? undefined : Number(temp);
     }
 
     // setTargetTemperature is inherited from HeatingSystem: it already reverts to

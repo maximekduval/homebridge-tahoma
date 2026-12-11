@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as ClientModule from 'overkiz-client/dist/Client';
 import ApiClient from 'overkiz-client/dist/ApiClient';
 import { FakeLogger } from './helpers';
-import { applyOverkizClientFixes } from '../src/overkizClientFixes';
+import { applyOverkizClientFixes, applyOverkizPollingFixes, PollingErrorMaxWait } from '../src/overkizClientFixes';
 
 // These tests run against the installed overkiz-client, with the fixes the
 // plugin applies when it loads (src/overkizClientFixes.ts).
@@ -162,5 +162,107 @@ describe('applyOverkizClientFixes on an install that still carries the former pa
         const api: any = new Patched();
         await expect(api.request({}, true)).rejects.toBe('Error 502');
         expect(api.logins).toBe(1);
+    });
+});
+
+describe('overkiz-client event polling after errors', () => {
+    beforeAll(() => {
+        applyOverkizPollingFixes();
+        applyOverkizPollingFixes(); // a second call must not wrap twice
+    });
+
+    function makeClient() {
+        const client: any = new ClientModule.default(new FakeLogger() as any, { service: 'cozytouch' });
+        client.eventPollingPeriod = 5;
+        return client;
+    }
+
+    it('waits at most 60 s after repeated polling errors (was 160 s and growing)', async () => {
+        vi.useFakeTimers();
+        try {
+            const client = makeClient();
+            client.pollingBackoff = true;
+            client.pollingErrorLockDuration = 160;
+            let done = false;
+            client.delay(160_000).then(() => done = true);
+
+            await vi.advanceTimersByTimeAsync(PollingErrorMaxWait - 1);
+            expect(done).toBe(false);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(done).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('does not wait after a 401: polling is stopped until the new login', async () => {
+        vi.useFakeTimers();
+        try {
+            const client = makeClient();
+            client.pollingBackoff = true;
+            client.pollingErrorLockDuration = 160;
+            client.eventPollingPeriod = 0;
+            let done = false;
+            client.delay(160_000).then(() => done = true);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(done).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('ends the wait when a command is sent, so that its result is fetched', async () => {
+        vi.useFakeTimers();
+        try {
+            const client = makeClient();
+            client.api.post = vi.fn().mockResolvedValue({ execId: 'exec-1' });
+            client.setPollingTaskPeriod = vi.fn();
+            client.pollingBackoff = true;
+            client.pollingErrorLockDuration = 40;
+            let done = false;
+            client.delay(40_000).then(() => done = true);
+
+            await expect(client.execute('apply', {})).resolves.toBe('exec-1');
+            await vi.advanceTimersByTimeAsync(0);
+            expect(done).toBe(true);
+        } finally {
+            vi.clearAllTimers();
+            vi.useRealTimers();
+        }
+    });
+
+    it('leaves the other waits alone', async () => {
+        vi.useFakeTimers();
+        try {
+            const client = makeClient();
+            client.pollingBackoff = true;
+            client.pollingErrorLockDuration = 160;
+            let done = false;
+            client.delay(10_000).then(() => done = true);
+            await vi.advanceTimersByTimeAsync(9_999);
+            expect(done).toBe(false);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(done).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('holds the poller 60 s at most, end to end through fetchEvents', async () => {
+        vi.useFakeTimers();
+        try {
+            const client = makeClient();
+            client.listenerId = 'listener-1';
+            client.pollingErrorLockDuration = 160;
+            client.api.post = vi.fn().mockRejectedValueOnce('Error 503 Service unavailable');
+            client.registerListener = vi.fn();
+            let done = false;
+            client.fetchEvents().then(() => done = true);
+
+            await vi.advanceTimersByTimeAsync(PollingErrorMaxWait);
+            expect(done).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

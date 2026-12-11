@@ -639,3 +639,132 @@ describe('Turning a PassAPC zone on when the cloud rejects the command (Error 50
         expect(zone.targetTemperature.value).toBe(17);
     });
 });
+
+describe('HeatingSystem — setpoints written in quick succession', () => {
+    function mockExecutions(mapper: any) {
+        const actions: EventEmitter[] = [];
+        const execute = vi.spyOn(mapper, 'executeCommands').mockImplementation(async () => {
+            const action = new EventEmitter();
+            actions.push(action);
+            return action as any;
+        });
+        const values = () => execute.mock.calls.map((call: any[]) => call[0].parameters[0]);
+        return { actions, execute, values };
+    }
+
+    it('sends only the last setpoint written within 1.5 s', async () => {
+        vi.useFakeTimers();
+        try {
+            const { mapper } = makeHeating();
+            const { values } = mockExecutions(mapper);
+
+            await mapper.onTargetTemperatureWrite(19);
+            await vi.advanceTimersByTimeAsync(1_000);
+            await mapper.onTargetTemperatureWrite(18.5);
+            await vi.advanceTimersByTimeAsync(1_500);
+
+            expect(values()).toEqual([18.5]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('drops a retry of an older setpoint as soon as a new one is written, before it is sent', async () => {
+        vi.useFakeTimers();
+        try {
+            const { mapper } = makeHeating();
+            const { actions, values } = mockExecutions(mapper);
+
+            await mapper.onTargetTemperatureWrite(20.5);
+            await vi.advanceTimersByTimeAsync(1_500);
+            actions[0].emit('update', 'FAILED', { failureType: 'DEVICE_DEFECT' }); // retry planned in 1 s
+            await vi.advanceTimersByTimeAsync(500);
+            await mapper.onTargetTemperatureWrite(18.5); // still in its debounce when the retry is due
+            await vi.advanceTimersByTimeAsync(60_000);
+
+            expect(values()).toEqual([20.5, 18.5]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('runs heating commands one at a time', () => {
+        const { mapper } = makeHeating();
+        expect(mapper.SERIALIZE_EXECUTIONS).toBe(true);
+    });
+});
+
+describe('HeatingSystem — a setpoint that timed out', () => {
+    /** Let the pending read and resend run. */
+    const flush = () => new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+
+    function setup(states: Record<string, unknown>) {
+        const made = makeHeating({ states });
+        const actions: EventEmitter[] = [];
+        const execute = vi.spyOn(made.mapper, 'executeCommands').mockImplementation(async () => {
+            const action = new EventEmitter();
+            actions.push(action);
+            return action as any;
+        });
+        made.mapper.targetTemperature = new FakeCharacteristic('TargetTemperature', 17.5);
+        return { ...made, actions, execute };
+    }
+
+    it('is sent once more when the device does not have it', async () => {
+        const { mapper, platform, actions, execute } = setup({ 'core:TargetTemperatureState': 20 });
+
+        await mapper.setTargetTemperature(17.5);
+        actions[0].emit('update', 'TIMED_OUT', null);
+        await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+
+        expect(platform.resyncDeviceStates).toHaveBeenCalled();
+        expect((execute.mock.calls[1] as any[])[0].parameters).toEqual([17.5]);
+        expect(mapper.targetTemperature.value).toBe(17.5);
+    });
+
+    it('is not sent again when the device already has it', async () => {
+        const { mapper, actions, execute } = setup({ 'core:TargetTemperatureState': 17.5 });
+
+        await mapper.setTargetTemperature(17.5);
+        actions[0].emit('update', 'TIMED_OUT', null);
+        await flush();
+
+        expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('is sent again only once', async () => {
+        const { mapper, actions, execute } = setup({ 'core:TargetTemperatureState': 20 });
+
+        await mapper.setTargetTemperature(17.5);
+        actions[0].emit('update', 'TIMED_OUT', null);
+        await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+        actions[1].emit('update', 'TIMED_OUT', null);
+        await flush();
+
+        expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it('is not sent again when a newer setpoint was written meanwhile', async () => {
+        const { mapper, platform, actions, execute } = setup({ 'core:TargetTemperatureState': 20 });
+        let finishRead!: () => void;
+        platform.resyncDeviceStates.mockReturnValueOnce(new Promise<void>((resolve) => {
+            finishRead = resolve;
+        }));
+
+        await mapper.setTargetTemperature(17.5);
+        actions[0].emit('update', 'TIMED_OUT', null);
+        await mapper.setTargetTemperature(19);
+        finishRead();
+        await flush();
+
+        expect(execute.mock.calls.map((call: any[]) => call[0].parameters[0])).toEqual([17.5, 19]);
+    });
+
+    it('reads the setpoint of the active season on PassAPC zones', () => {
+        const { zone } = makeZone({
+            states: { 'core:HeatingOnOffState': 'on', 'core:HeatingTargetTemperatureState': 20.5, 'core:TargetTemperatureState': 19 },
+            commands: ['setHeatingTargetTemperature'],
+        });
+        expect(zone.readTargetTemperature()).toBe(20.5);
+    });
+});
