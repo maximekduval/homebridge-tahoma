@@ -4,6 +4,12 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.32
+
+- Use generic names in the changelog, the code comments and the tests: the
+  examples now refer to a generic zone instead of a real installation. No
+  change in behavior.
+
 ## 1.0.31
 
 - Readable log lines for heating commands. Each line names the action and its
@@ -11,16 +17,16 @@ history of the versions before the fork is in the upstream repository.
   so two results in a row can no longer be confused:
 
   ```
-  [Bureau Max] Target temperature 17.5°C: sending
-  [Bureau Max] Target temperature 17.5°C: failed in 4.8s, device unavailable (DEVICE_DEFECT)
-  [Bureau Max] Target temperature 17.5°C: retry 1/5 in 1s
-  [Bureau Max] Target temperature 17.5°C: sending (retry 1/5)
-  [Bureau Max] Target temperature 17°C: waiting for the previous command to finish
-  [Bureau Max] Target temperature 17.5°C: done in 24.1s, the device confirms 17.5°C
-  [Bureau Max] Target temperature 17°C: sending
-  [Bureau Max] Target temperature 17°C: done in 5.2s, the device confirms 17°C
-  [Bureau Max] Heating off: sending
-  [Bureau Max] Heating off: done in 6.0s
+  [Office A] Target temperature 17.5°C: sending
+  [Office A] Target temperature 17.5°C: failed in 4.8s, device unavailable (DEVICE_DEFECT)
+  [Office A] Target temperature 17.5°C: retry 1/5 in 1s
+  [Office A] Target temperature 17.5°C: sending (retry 1/5)
+  [Office A] Target temperature 17°C: waiting for the previous command to finish
+  [Office A] Target temperature 17.5°C: done in 24.1s, the device confirms 17.5°C
+  [Office A] Target temperature 17°C: sending
+  [Office A] Target temperature 17°C: done in 5.2s, the device confirms 17°C
+  [Office A] Heating off: sending
+  [Office A] Heating off: done in 6.0s
   ```
 
 - The "sending" line is logged when the command really goes out. Before, the
@@ -42,8 +48,8 @@ history of the versions before the fork is in the upstream repository.
   heating state, which the plugin derives from the room temperature and the
   setpoint, since the zone does not report whether it is running. It was only
   recomputed when the setpoint or the mode changed, so a zone that had been
-  heating stayed orange as the room warmed past its setpoint (seen on 12
-  December 2026: Bureau Max on, setpoint 17, 18.5 in the room). It is now also
+  heating stayed orange as the room warmed past its setpoint (for example: zone on,
+  setpoint 17, 18.5 in the room). It is now also
   recomputed when the room temperature changes, and when the setpoint is
   reported as `core:TargetTemperatureState`.
 - The zone counts as heating while the room is below its setpoint, and idle as
@@ -62,9 +68,9 @@ history of the versions before the fork is in the upstream repository.
 - A heating device gets one command at a time. A command written while the
   previous one of the same device is still running waits until it ends (30
   seconds at most), and a value written during that wait replaces the waiting
-  one. Before, both went out together and both failed (seen on 10 December
-  2026, 11:42: a retry of 20.5 and a new 18.5 sent in the same second, both
-  `DEVICE_DEFECT`, then 18.5 retried until 11:42:52).
+  one. Before, both went out together and both failed (for example a retry
+  of 20.5 and a new 18.5 sent in the same second, both `DEVICE_DEFECT`, then
+  18.5 retried for almost a minute).
 - A retry of an old setpoint stops as soon as a new value is written in
   HomeKit, and no longer when that new value is sent at the end of the 1.5
   seconds: a retry due in between went out with the old value.
@@ -76,7 +82,7 @@ history of the versions before the fork is in the upstream repository.
   overkiz-client doubles its wait after each polling error with no limit: after
   4 DNS errors (`EAI_AGAIN`) and a `401`, it waited 160 seconds, and the
   commands sent right after the outage never got their result and ended
-  `TIMED_OUT` (11 December 2026, 21:10). The wait is now capped at 60 seconds,
+  `TIMED_OUT`. The wait is now capped at 60 seconds,
   there is none after a `401` (the plugin logs in again at once), and a
   command sent during the wait ends it. Commands already waited for the new
   login before being sent; this has not changed.
@@ -100,8 +106,8 @@ history of the versions before the fork is in the upstream repository.
   logs in again and sends the request once more. The cloud ties a login
   session to one of its servers: when that server goes down, every request of
   the session gets a 502, for hours, until a new login (which restarting the
-  plugin did). Observed on 7 December 2026: every command failed with
-  `Error 502` from 11:04 until the plugin was restarted at 17:18. The new
+  plugin did). In one case every command failed with `Error 502` for about
+  six hours, until the plugin was restarted. The new
   login happens at most once a minute, so that a real cloud outage does not
   turn into a series of logins. Event polling does not log in again by itself,
   but the next command or periodic refresh does.

@@ -253,7 +253,7 @@ describe('AtlanticPassAPCHeatingAndCoolingZone current state (tile color)', () =
     }
 
     it('turns idle when the room warms past the setpoint, without any setpoint or mode change', () => {
-        // Bureau Max, 12 December 2026: on, 17 asked, 18.5 in the room, tile still orange.
+        // Zone on, 17 asked, 18.5 in the room: the tile must not stay orange.
         const zone = zoneOn();
         zone.computeStates();
         expect(zone.currentState.value).toBe(1); // 16 < 17: heating

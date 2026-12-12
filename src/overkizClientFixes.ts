@@ -90,7 +90,7 @@ export function applyOverkizClientFixes(target: { prototype: object } = ApiClien
  * doubles that wait at each failure with no limit: after a network outage
  * (4 x EAI_AGAIN) followed by a 401, it waited 160 s while holding the poller.
  * The commands sent right after the outage got no result during that time and
- * ended TIMED_OUT after 2 minutes (observed on 11 December 2026, 21:10).
+ * ended TIMED_OUT after 2 minutes.
  *
  *  - The wait is capped at PollingErrorMaxWait.
  *  - After a 401 (session expired) there is no wait: the session is gone, the
