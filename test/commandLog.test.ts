@@ -55,7 +55,7 @@ describe('heating command log', () => {
     function makeZone() {
         const platform = new FakePlatform();
         const device = new FakeDevice({
-            label: 'Bureau Max',
+            label: 'Office A',
             widgetName: 'AtlanticPassAPCHeatingAndCoolingZone',
             states: { 'core:HeatingOnOffState': 'on', 'core:HeatingTargetTemperatureState': 18 },
             commands: ['setHeatingTargetTemperature', 'setHeatingOnOffState'],
@@ -83,7 +83,7 @@ describe('heating command log', () => {
         zone.onStatesChanged([{ name: 'core:HeatingTargetTemperatureState', value }]);
     }
 
-    it('replays the 12 December sequence with readable lines', async () => {
+    it('replays a setpoint sequence with a failure and a retry, with readable lines', async () => {
         const { zone, device, actions, platform } = makeZone();
         const logged: Array<string> = [];
         for (const level of ['info', 'warn', 'error'] as const) {
@@ -109,15 +109,15 @@ describe('heating command log', () => {
         report(zone, device, 17);
 
         expect(logged.map((line) => line.replace(/ in \d+\.\ds/, ' in Xs'))).toEqual([
-            '[Bureau Max] Target temperature 17.5°C: sending',
-            '[Bureau Max] Target temperature 17.5°C: failed in Xs, device unavailable (DEVICE_DEFECT)',
-            '[Bureau Max] Target temperature 17.5°C: retry 1/5 in 1s',
-            '[Bureau Max] Target temperature 17.5°C: sending (retry 1/5)',
-            '[Bureau Max] Target temperature 17°C: waiting for the previous command to finish',
-            '[Bureau Max] Target temperature 17.5°C: done in Xs, the device confirms 17.5°C',
-            '[Bureau Max] Target temperature 17°C: sending',
-            '[Bureau Max] Target temperature 17°C: done in Xs',
-            '[Bureau Max] Target temperature 17°C: the device confirms 17°C',
+            '[Office A] Target temperature 17.5°C: sending',
+            '[Office A] Target temperature 17.5°C: failed in Xs, device unavailable (DEVICE_DEFECT)',
+            '[Office A] Target temperature 17.5°C: retry 1/5 in 1s',
+            '[Office A] Target temperature 17.5°C: sending (retry 1/5)',
+            '[Office A] Target temperature 17°C: waiting for the previous command to finish',
+            '[Office A] Target temperature 17.5°C: done in Xs, the device confirms 17.5°C',
+            '[Office A] Target temperature 17°C: sending',
+            '[Office A] Target temperature 17°C: done in Xs',
+            '[Office A] Target temperature 17°C: the device confirms 17°C',
         ]);
     });
 
@@ -129,7 +129,7 @@ describe('heating command log', () => {
         report(zone, device, 20);
         await vi.advanceTimersByTimeAsync(zone.CONFIRMATION_DELAY);
 
-        expect(lines()).toContain('[Bureau Max] Target temperature 21°C: the device reports 20°C instead of 21°C');
+        expect(lines()).toContain('[Office A] Target temperature 21°C: the device reports 20°C instead of 21°C');
     });
 
     it('says nothing more when the device does not report its setpoint', async () => {
@@ -149,8 +149,8 @@ describe('heating command log', () => {
         actions[0].emit('update', ExecutionState.COMPLETED, { timeToNextState: -1 });
 
         expect(lines()).toEqual([
-            '[Bureau Max] Heating off: sending',
-            expect.stringMatching(/^\[Bureau Max\] Heating off: done in \d+\.\ds$/),
+            '[Office A] Heating off: sending',
+            expect.stringMatching(/^\[Office A\] Heating off: done in \d+\.\ds$/),
         ]);
     });
 
@@ -159,6 +159,6 @@ describe('heating command log', () => {
         zone.setTargetTemperature(21);
         await vi.advanceTimersByTimeAsync(100);
 
-        expect(platform.log.debug).toHaveBeenCalledWith('[Bureau Max]', 'command', 'setHeatingTargetTemperature[21]');
+        expect(platform.log.debug).toHaveBeenCalledWith('[Office A]', 'command', 'setHeatingTargetTemperature[21]');
     });
 });
