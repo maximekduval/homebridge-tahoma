@@ -3,6 +3,7 @@ import { CharacteristicValue, HAPStatus, Logger, PlatformAccessory, Service } fr
 import { Device, State, Command, Action, ExecutionState } from 'overkiz-client';
 import { Platform } from './Platform';
 import { GREY } from './colors';
+import { describeFailure, formatDuration, rawCommand } from './commandLabels';
 
 export default abstract class Mapper {
     protected log: Logger;
@@ -27,8 +28,9 @@ export default abstract class Mapper {
     // Longest wait for the previous execution, so that an execution whose end
     // was never reported cannot hold the next ones back for long.
     protected readonly SERIALIZE_MAX_WAIT = 30_000;
-    // Resolves when the last execution started by this mapper has ended.
-    private lastExecutionEnded: Promise<void> = Promise.resolve();
+    // The last execution started by this mapper: `ended` resolves when it has
+    // ended, `running` is true until then.
+    private lastExecution: { ended: Promise<void>; running: boolean } = { ended: Promise.resolve(), running: false };
 
     constructor(
         protected readonly platform: Platform,
@@ -150,14 +152,39 @@ export default abstract class Mapper {
         }, 500);
     }
 
-    protected async executeCommands(commands: Command | Array<Command> | undefined, standalone = false): Promise<Action> {
+    /**
+     * Readable label of commands sent in one execution, used in the log lines
+     * of the command ("<label>: sending", "<label>: done in 4.8s"). Mappers
+     * override it to replace the raw command names.
+     */
+    protected describeCommands(commands: ReadonlyArray<Command>): string {
+        return commands.map(rawCommand).join(', ');
+    }
+
+    /**
+     * Added to the "done" line of a completed command, e.g. the value the
+     * device now reports. Empty by default.
+     */
+    protected completionNote(_commands: ReadonlyArray<Command>): string {
+        return '';
+    }
+
+    /**
+     * Send commands to the device. `note` is added to the "sending" line, e.g.
+     * "retry 1/5".
+     */
+    protected async executeCommands(
+        commands: Command | Array<Command> | undefined,
+        standalone = false,
+        note?: string,
+    ): Promise<Action> {
         if (commands === undefined || (Array.isArray(commands) && commands.length === 0)) {
             this.error('No target command for', this.device.label);
             throw HAPStatus.RESOURCE_DOES_NOT_EXIST;
         }
         const commandList = Array.isArray(commands) ? commands : [commands];
         for (const c of commandList) {
-            this.info(c.name + JSON.stringify(c.parameters));
+            this.debug('command', rawCommand(c));
         }
 
         const commandName = commandList[0].name;
@@ -174,14 +201,22 @@ export default abstract class Mapper {
             // (iterates the existing commands instead of the new ones) that
             // silently drops a second distinct command for the same device.
             this.mergeCommands(this.actionPromise.action, commandList);
+            this.debug(this.describeCommands(commandList) + ': merged into the command not sent yet');
         } else {
             this.inFlight++;
-            const previousExecutionEnded = this.lastExecutionEnded;
+            const previous = this.lastExecution;
             let markEnded!: () => void;
-            this.lastExecutionEnded = new Promise<void>((resolve) => {
-                markEnded = resolve;
-            });
+            const current = {
+                ended: new Promise<void>((resolve) => {
+                    markEnded = resolve;
+                }),
+                running: true,
+            };
+            this.lastExecution = current;
             let settled = false;
+            // Set when the request that starts the execution goes out, to log
+            // how long the device took.
+            let sentAt: number | undefined;
             // Safety net: if the gateway connection drops mid-execution and no
             // terminal event ever arrives, release the in-flight guard so the
             // mapper can re-sync instead of being stuck "busy" forever. The
@@ -198,25 +233,31 @@ export default abstract class Mapper {
                     safetyTimer = null;
                 }
                 this.inFlight = Math.max(0, this.inFlight - 1);
+                current.running = false;
                 markEnded();
             };
+            const sendNote = note ? ` (${note})` : '';
 
             this.actionPromise = new Promise((resolve, reject) => {
                 setTimeout(async () => {
+                    const action: Action = this.actionPromise.action;
                     try {
-                        if (this.SERIALIZE_EXECUTIONS) {
+                        if (this.SERIALIZE_EXECUTIONS && previous.running) {
                             // Commands written meanwhile keep merging into this
                             // action (latest value wins), so only the last one
                             // goes out once the device is free.
-                            await this.waitForExecution(previousExecutionEnded);
+                            this.info(`${this.describeCommands(action.commands)}: waiting for the previous command to finish`);
+                            await this.waitForExecution(previous.ended);
                         }
-                        this.executionId = await this.platform.executeAction(label, this.actionPromise.action, highPriority, standalone);
-                        resolve(this.actionPromise.action);
+                        this.info(`${this.describeCommands(action.commands)}: sending${sendNote}`);
+                        sentAt = Date.now();
+                        this.executionId = await this.platform.executeAction(label, action, highPriority, standalone);
+                        resolve(action);
                     } catch (error: any) {
                         // The execution never started, so no terminal event will
                         // arrive to release the in-flight slot: release it here.
                         settle();
-                        this.error(commandName + ' ' + error.message);
+                        this.error(`${this.describeCommands(action.commands)}: not sent, ${error?.message ?? error}`);
                         reject(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
                     }
                     this.actionPromise = null;
@@ -237,22 +278,27 @@ export default abstract class Mapper {
                 // is emitted on almost every command and is usually followed by
                 // COMPLETED, so we log it at debug — not warn.
                 const terminal = this.isTerminalState(state) || event?.timeToNextState === -1;
+                const description = this.describeCommands(action.commands);
+                const took = sentAt === undefined ? '' : ' in ' + formatDuration(Date.now() - sentAt);
 
                 if (state === ExecutionState.FAILED) {
-                    this.error(commandName, event?.failureType);
+                    this.error(`${description}: failed${took}, ${describeFailure(event?.failureType)}`);
                 } else if (state === ExecutionState.COMPLETED) {
-                    this.info(commandName, state);
+                    this.info(`${description}: done${took}${this.completionNote(action.commands)}`);
                 } else if (state === ExecutionState.TIMED_OUT) {
-                    this.warn(commandName, state);
+                    this.warn(`${description}: no result from the cloud after 2 minutes (TIMED_OUT), reading the device state again`);
                     this.resyncStates();
                 } else if (terminal) {
                     // The cloud closed the execution on a state that is neither
                     // COMPLETED nor FAILED: log it, or the command seems to end
                     // with no outcome at all.
-                    this.info(commandName, state, '(final)');
+                    this.info(`${description}: ended${took} with state ${state}, no confirmation from the cloud`);
                 } else {
                     // INITIALIZED / NOT_TRANSMITTED / TRANSMITTED / IN_PROGRESS — transient.
                     this.debug(commandName, state);
+                }
+                if (terminal) {
+                    this.debug(commandName, state, event?.failureType ?? '');
                 }
 
                 if (settled) {

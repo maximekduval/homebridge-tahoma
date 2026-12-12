@@ -2,6 +2,7 @@ import { Characteristics, Services } from '../Platform';
 import { Characteristic, CharacteristicValue, HAPStatus, Service } from 'homebridge';
 import { Command, ExecutionState } from 'overkiz-client';
 import Mapper from '../Mapper';
+import { describeHeatingCommands, formatTemperature, requestedCurrentSetpoint } from '../commandLabels';
 import { EcoCharacteristic, ProgCharacteristic, TotalConsumptionCharacteristic } from '../CustomCharacteristics';
 
 export default class HeatingSystem extends Mapper {
@@ -94,7 +95,7 @@ export default class HeatingSystem extends Mapper {
         // returns so that HomeKit does not time out and show "No Response" for
         // the whole accessory; a later failure puts the real mode back on the
         // tile (see setTargetState).
-        this.targetState?.onSet((value) => this.answerHomeKit(this.setTargetState(value), 'setTargetState'));
+        this.targetState?.onSet((value) => this.answerHomeKit(this.setTargetState(value), this.describeTargetState(value)));
         this.targetTemperature?.onSet((value) => this.onTargetTemperatureWrite(value));
         return service;
     }
@@ -180,11 +181,11 @@ export default class HeatingSystem extends Mapper {
         ]);
         clearTimeout(timer);
         if (outcome === pending) {
-            command.catch((error) => this.warn(`${name} not applied (${this.describeError(error)}), HomeKit shows the real state again`));
+            command.catch((error) => this.warn(`${name}: not applied (${this.describeError(error)}), HomeKit shows the real state again`));
             return;
         }
         if (outcome !== undefined) {
-            this.warn(`${name} not applied (${this.describeError(outcome.error)}), HomeKit shows the real state again`);
+            this.warn(`${name}: not applied (${this.describeError(outcome.error)}), HomeKit shows the real state again`);
             throw new this.platform.api.hap.HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
         }
     }
@@ -212,9 +213,10 @@ export default class HeatingSystem extends Mapper {
         // Note: we intentionally do not short-circuit when value equals the
         // current target state — that prevented re-issuing a command to re-sync
         // a device whose real state had drifted from HomeKit's.
+        const label = this.describeTargetState(value);
         let action;
         try {
-            action = await this.executeCommands(this.getTargetStateCommands(value));
+            action = await this.executeCommands(this.getTargetStateCommands(value), false, this.retryNote(attempt));
         } catch (error) {
             // The command never started (e.g. the cloud kept answering 502):
             // HomeKit must not keep showing a mode the device is not in.
@@ -233,23 +235,130 @@ export default class HeatingSystem extends Mapper {
                     break;
                 case ExecutionState.FAILED:
                     if (superseded) {
-                        this.debug('setTargetState replaced by a newer command, not retrying');
+                        this.info(`${label}: not retried, replaced by a newer command`);
                     } else if (attempt < this.MAX_COMMAND_RETRIES && this.isRetryable(event?.failureType)) {
-                        const delay = Math.min(2 ** attempt * 1_000, 30_000);
-                        this.warn(`setTargetState failed (${event.failureType}), retry ${attempt + 1}/${this.MAX_COMMAND_RETRIES} in ${delay / 1000}s`);
+                        const delay = this.retryDelay(attempt);
+                        this.warn(`${label}: retry ${attempt + 1}/${this.MAX_COMMAND_RETRIES} in ${delay / 1000}s`);
                         setTimeout(() => {
                             if (commandId !== this.targetStateCommandId) {
-                                this.debug('setTargetState retry dropped, replaced by a newer command');
+                                this.info(`${label}: retry dropped, replaced by a newer command`);
                                 return;
                             }
-                            this.setTargetState(value, attempt + 1).catch(e => this.error('setTargetState retry failed:', e));
+                            this.setTargetState(value, attempt + 1).catch(e => this.error(`${label}: retry failed:`, e));
                         }, delay);
                     } else {
+                        this.error(`${label}: not applied${this.afterRetries(attempt)}, HomeKit shows the real mode again`);
                         this.restoreTargetState();
                     }
                     break;
             }
         });
+    }
+
+    private retryDelay(attempt: number): number {
+        return Math.min(2 ** attempt * 1_000, 30_000);
+    }
+
+    private retryNote(attempt: number): string | undefined {
+        return attempt > 0 ? `retry ${attempt}/${this.MAX_COMMAND_RETRIES}` : undefined;
+    }
+
+    private afterRetries(attempt: number): string {
+        if (attempt === 0) {
+            return '';
+        }
+        return attempt === 1 ? ' after 1 retry' : ` after ${attempt} retries`;
+    }
+
+    /** Label of the commands that set a mode, for the log. */
+    protected describeTargetState(value): string {
+        const commands = this.getTargetStateCommands(value);
+        return this.describeCommands(commands === undefined ? [] : [commands].flat());
+    }
+
+    protected describeCommands(commands: ReadonlyArray<Command>): string {
+        return describeHeatingCommands(commands);
+    }
+
+    // A completed setpoint whose value the device has not reported yet.
+    private pendingConfirmation?: {
+        label: string;
+        requested: number;
+        // The device reported a setpoint since the command completed.
+        reported: boolean;
+        timer: ReturnType<typeof setTimeout>;
+    };
+
+    // How long to wait for the device to report a setpoint that completed.
+    protected readonly CONFIRMATION_DELAY = 20_000;
+
+    /**
+     * Add the setpoint the device reports to the "done" line of a setpoint,
+     * or, when it has not reported it yet, log it as soon as it does.
+     */
+    protected completionNote(commands: ReadonlyArray<Command>): string {
+        const requested = requestedCurrentSetpoint(commands);
+        if (requested === undefined) {
+            return '';
+        }
+        this.clearPendingConfirmation();
+        const reported = this.readTargetTemperature();
+        if (reported !== undefined && this.sameTemperature(reported, requested)) {
+            return `, the device confirms ${formatTemperature(reported)}`;
+        }
+        const label = this.describeCommands(commands);
+        this.pendingConfirmation = {
+            label,
+            requested,
+            reported: false,
+            timer: setTimeout(() => this.endConfirmationWait(), this.CONFIRMATION_DELAY),
+        };
+        return '';
+    }
+
+    private sameTemperature(a: number, b: number): boolean {
+        return Math.abs(a - b) < 0.25;
+    }
+
+    private clearPendingConfirmation() {
+        if (this.pendingConfirmation) {
+            clearTimeout(this.pendingConfirmation.timer);
+            this.pendingConfirmation = undefined;
+        }
+    }
+
+    /**
+     * No matching setpoint within CONFIRMATION_DELAY. Report a mismatch only
+     * when the device did report a setpoint: no report at all says nothing
+     * about the command (the state can arrive with the next refresh).
+     */
+    private endConfirmationWait() {
+        const pending = this.pendingConfirmation;
+        this.pendingConfirmation = undefined;
+        if (!pending) {
+            return;
+        }
+        const reported = this.readTargetTemperature();
+        if (pending.reported && reported !== undefined) {
+            this.warn(`${pending.label}: the device reports ${formatTemperature(reported)} `
+                + `instead of ${formatTemperature(pending.requested)}`);
+        } else {
+            this.debug(`${pending.label}: the device has not reported its setpoint yet`);
+        }
+    }
+
+    protected onStatesChanged(states, init = false) {
+        super.onStatesChanged(states, init);
+        const pending = this.pendingConfirmation;
+        if (!pending || init || !states.some((state) => /TargetTemperature/.test(state.name))) {
+            return;
+        }
+        pending.reported = true;
+        const reported = this.readTargetTemperature();
+        if (reported !== undefined && this.sameTemperature(reported, pending.requested)) {
+            this.clearPendingConfirmation();
+            this.info(`${pending.label}: the device confirms ${formatTemperature(reported)}`);
+        }
     }
 
     protected getTargetTemperatureCommands(value): Command | Array<Command> | undefined {
@@ -277,19 +386,22 @@ export default class HeatingSystem extends Mapper {
 
     protected async setTargetTemperature(value, attempt = 0, resentAfterTimeout = false) {
         if (this.IGNORE_TEMPERATURE_WHEN_OFF && this.targetState?.value === Characteristics.TargetHeatingCoolingState.OFF) {
-            this.info('setTargetTemperature ignored, the zone is off:', value);
+            this.info(`Target temperature ${formatTemperature(value)}: ignored, the zone is off`);
             if (this.lastConfirmedTemperature !== undefined) {
                 this.targetTemperature?.updateValue(this.lastConfirmedTemperature);
             }
             return;
         }
         const commandId = attempt === 0 ? ++this.targetTemperatureCommandId : this.targetTemperatureCommandId;
+        const commands = this.getTargetTemperatureCommands(value);
+        const label = this.describeCommands(commands === undefined ? [] : [commands].flat());
+        const note = resentAfterTimeout && attempt === 0 ? 'resent after the timeout' : this.retryNote(attempt);
         let action;
         try {
-            action = await this.executeCommands(this.getTargetTemperatureCommands(value));
+            action = await this.executeCommands(commands, false, note);
         } catch (error) {
             if (commandId === this.targetTemperatureCommandId && this.lastConfirmedTemperature !== undefined) {
-                this.warn('setTargetTemperature not applied, reverting to', this.lastConfirmedTemperature);
+                this.warn(`${label}: not applied, HomeKit shows ${formatTemperature(this.lastConfirmedTemperature)} again`);
                 this.targetTemperature?.updateValue(this.lastConfirmedTemperature);
             }
             throw error;
@@ -297,26 +409,29 @@ export default class HeatingSystem extends Mapper {
         action.on('update', (state, event) => {
             if (state === ExecutionState.FAILED) {
                 if (commandId !== this.targetTemperatureCommandId) {
-                    this.debug('setTargetTemperature replaced by a newer command, not retrying');
+                    this.info(`${label}: not retried, replaced by a newer setpoint`);
                 } else if (attempt < this.MAX_COMMAND_RETRIES && this.isRetryable(event?.failureType)) {
-                    const delay = Math.min(2 ** attempt * 1_000, 30_000);
-                    this.warn(`setTargetTemperature failed (${event.failureType}), retry ${attempt + 1}/${this.MAX_COMMAND_RETRIES} in ${delay / 1000}s`);
+                    const delay = this.retryDelay(attempt);
+                    this.warn(`${label}: retry ${attempt + 1}/${this.MAX_COMMAND_RETRIES} in ${delay / 1000}s`);
                     setTimeout(() => {
                         if (commandId !== this.targetTemperatureCommandId) {
-                            this.debug('setTargetTemperature retry dropped, replaced by a newer command');
+                            this.info(`${label}: retry dropped, replaced by a newer setpoint`);
                             return;
                         }
                         this.setTargetTemperature(value, attempt + 1, resentAfterTimeout)
-                            .catch(e => this.error('setTargetTemperature retry failed:', e));
+                            .catch(e => this.error(`${label}: retry failed:`, e));
                     }, delay);
                 } else if (this.lastConfirmedTemperature !== undefined) {
-                    this.warn('setTargetTemperature failed, reverting to', this.lastConfirmedTemperature);
+                    this.error(`${label}: not applied${this.afterRetries(attempt)}, `
+                        + `HomeKit shows ${formatTemperature(this.lastConfirmedTemperature)} again`);
                     this.targetTemperature?.updateValue(this.lastConfirmedTemperature);
+                } else {
+                    this.error(`${label}: not applied${this.afterRetries(attempt)}`);
                 }
             } else if (state === ExecutionState.TIMED_OUT && !resentAfterTimeout
                 && commandId === this.targetTemperatureCommandId) {
                 this.checkTargetTemperatureAfterTimeout(value, commandId)
-                    .catch(e => this.error('setTargetTemperature resend failed:', e));
+                    .catch(e => this.error(`Target temperature ${formatTemperature(value)}: resend failed:`, e));
             }
         });
     }
@@ -342,7 +457,7 @@ export default class HeatingSystem extends Mapper {
         try {
             await this.platform.resyncDeviceStates();
         } catch (error: any) {
-            this.debug('setTargetTemperature not checked after the timeout, states could not be read:',
+            this.debug(`Target temperature ${formatTemperature(value)}: not checked after the timeout, states could not be read:`,
                 error?.message ?? error);
             return;
         }
@@ -354,10 +469,12 @@ export default class HeatingSystem extends Mapper {
             return;
         }
         if (Math.abs(applied - Number(value)) < 0.25) {
-            this.info(`setTargetTemperature ${value} applied despite the timeout`);
+            this.info(`Target temperature ${formatTemperature(value)}: applied despite the timeout, `
+                + `the device reports ${formatTemperature(applied)}`);
             return;
         }
-        this.warn(`setTargetTemperature ${value} not applied after the timeout (device at ${applied}), sending it again`);
+        this.warn(`Target temperature ${formatTemperature(value)}: not applied after the timeout `
+            + `(the device reports ${formatTemperature(applied)}), sending it again`);
         this.targetTemperature?.updateValue(value);
         await this.setTargetTemperature(value, 0, true);
     }
