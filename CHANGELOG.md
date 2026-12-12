@@ -4,6 +4,37 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.31
+
+- Readable log lines for heating commands. Each line names the action and its
+  value instead of the raw command name, and every outcome repeats that value,
+  so two results in a row can no longer be confused:
+
+  ```
+  [Bureau Max] Target temperature 17.5°C: sending
+  [Bureau Max] Target temperature 17.5°C: failed in 4.8s, device unavailable (DEVICE_DEFECT)
+  [Bureau Max] Target temperature 17.5°C: retry 1/5 in 1s
+  [Bureau Max] Target temperature 17.5°C: sending (retry 1/5)
+  [Bureau Max] Target temperature 17°C: waiting for the previous command to finish
+  [Bureau Max] Target temperature 17.5°C: done in 24.1s, the device confirms 17.5°C
+  [Bureau Max] Target temperature 17°C: sending
+  [Bureau Max] Target temperature 17°C: done in 5.2s, the device confirms 17°C
+  [Bureau Max] Heating off: sending
+  [Bureau Max] Heating off: done in 6.0s
+  ```
+
+- The "sending" line is logged when the command really goes out. Before, the
+  command was logged as soon as HomeKit wrote it, even when it then waited for
+  the previous command of the device to finish (one command at a time since
+  1.0.29), so the log looked as if two commands ran at once.
+- A completed setpoint shows the setpoint the device reports. When the device
+  reports another value, a warning says so.
+- Failure codes are explained, with the code in parentheses
+  (`device unavailable (DEVICE_DEFECT)`), and each line gives how long the
+  device took.
+- The raw command names (`setHeatingTargetTemperature[17.5]`) are still in the
+  debug log.
+
 ## 1.0.30
 
 - The tile of an Atlantic PassAPC zone is orange only while the zone is
