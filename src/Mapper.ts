@@ -153,6 +153,15 @@ export default abstract class Mapper {
     }
 
     /**
+     * Whether the device already reports what these commands would set, so
+     * that sending them again is pointless. Only asked after waiting for the
+     * previous command, when the states are fresh. False by default.
+     */
+    protected alreadyApplied(_commands: ReadonlyArray<Command>): boolean {
+        return false;
+    }
+
+    /**
      * Readable label of commands sent in one execution, used in the log lines
      * of the command ("<label>: sending", "<label>: done in 4.8s"). Mappers
      * override it to replace the raw command names.
@@ -248,6 +257,16 @@ export default abstract class Mapper {
                             // goes out once the device is free.
                             this.info(`${this.describeCommands(action.commands)}: waiting for the previous command to finish`);
                             await this.waitForExecution(previous.ended);
+                            // The previous command has just reported the device
+                            // states: a value it already set needs no second
+                            // execution (e.g. 19 → 21 → 19 while 19 was being sent).
+                            if (this.alreadyApplied(action.commands)) {
+                                this.info(`${this.describeCommands(action.commands)}: not sent, the device already has it`);
+                                settle();
+                                resolve(action);
+                                this.actionPromise = null;
+                                return;
+                            }
                         }
                         this.info(`${this.describeCommands(action.commands)}: sending${sendNote}`);
                         sentAt = Date.now();
@@ -381,6 +400,11 @@ export default abstract class Mapper {
         for (const command of commands) {
             const existing = action.commands.find((c) => c.name === command.name);
             if (existing) {
+                if (JSON.stringify(existing.parameters) !== JSON.stringify(command.parameters)) {
+                    // Without this line, a value that never goes out leaves no
+                    // trace in the log: only its replacement is sent.
+                    this.info(`${this.describeCommands([existing])}: skipped, replaced by ${this.describeCommands([command])}`);
+                }
                 existing.parameters = command.parameters;
             } else {
                 action.commands.push(command);
