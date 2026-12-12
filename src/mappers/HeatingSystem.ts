@@ -235,13 +235,13 @@ export default class HeatingSystem extends Mapper {
                     break;
                 case ExecutionState.FAILED:
                     if (superseded) {
-                        this.info(`${label}: not retried, replaced by a newer command`);
+                        this.warn(`${label}: not retried, replaced by a newer command`);
                     } else if (attempt < this.MAX_COMMAND_RETRIES && this.isRetryable(event?.failureType)) {
                         const delay = this.retryDelay(attempt);
                         this.warn(`${label}: retry ${attempt + 1}/${this.MAX_COMMAND_RETRIES} in ${delay / 1000}s`);
                         setTimeout(() => {
                             if (commandId !== this.targetStateCommandId) {
-                                this.info(`${label}: retry dropped, replaced by a newer command`);
+                                this.warn(`${label}: retry dropped, replaced by a newer command`);
                                 return;
                             }
                             this.setTargetState(value, attempt + 1).catch(e => this.error(`${label}: retry failed:`, e));
@@ -278,6 +278,16 @@ export default class HeatingSystem extends Mapper {
 
     protected describeCommands(commands: ReadonlyArray<Command>): string {
         return describeHeatingCommands(commands);
+    }
+
+    /**
+     * A setpoint alone, equal to the one the device reports: e.g. 19 written
+     * again while 19 was being sent.
+     */
+    protected alreadyApplied(commands: ReadonlyArray<Command>): boolean {
+        const requested = commands.length === 1 ? requestedCurrentSetpoint(commands) : undefined;
+        const reported = this.readTargetTemperature();
+        return requested !== undefined && reported !== undefined && this.sameTemperature(reported, requested);
     }
 
     // A completed setpoint whose value the device has not reported yet.
@@ -409,13 +419,13 @@ export default class HeatingSystem extends Mapper {
         action.on('update', (state, event) => {
             if (state === ExecutionState.FAILED) {
                 if (commandId !== this.targetTemperatureCommandId) {
-                    this.info(`${label}: not retried, replaced by a newer setpoint`);
+                    this.warn(`${label}: not retried, replaced by a newer setpoint`);
                 } else if (attempt < this.MAX_COMMAND_RETRIES && this.isRetryable(event?.failureType)) {
                     const delay = this.retryDelay(attempt);
                     this.warn(`${label}: retry ${attempt + 1}/${this.MAX_COMMAND_RETRIES} in ${delay / 1000}s`);
                     setTimeout(() => {
                         if (commandId !== this.targetTemperatureCommandId) {
-                            this.info(`${label}: retry dropped, replaced by a newer setpoint`);
+                            this.warn(`${label}: retry dropped, replaced by a newer setpoint`);
                             return;
                         }
                         this.setTargetTemperature(value, attempt + 1, resentAfterTimeout)

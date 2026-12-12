@@ -4,6 +4,18 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.33
+
+- A heating command still waiting for the previous one and replaced by a newer
+  value now says so (`Target temperature 21°C: skipped, replaced by Target
+  temperature 19°C`) instead of disappearing from the log.
+- A setpoint waiting for the previous command is not sent when the device
+  already reports that value, e.g. 19 → 21 → 19 while 19 was being sent: one
+  execution of about 5 seconds less.
+- "not retried, replaced by a newer command" and "retry dropped" are logged as
+  warnings, on the same output as the failure they follow, so the Homebridge
+  UI can no longer show them before it.
+
 ## 1.0.32
 
 - Use generic names in the changelog, the code comments and the tests: the
