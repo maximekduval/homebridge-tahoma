@@ -108,6 +108,19 @@ export default abstract class Mapper {
             service = this.accessory.getService(type) || this.accessory.addService(type);
         }
         service.setCharacteristic(Characteristics.Name, name);
+        if (subtype) {
+            // The Home app names a service of an accessory that has several from
+            // ConfiguredName, not Name: without it every switch showed the name
+            // of the accessory. Only set when empty, so that a name given in the
+            // Home app (written back to this characteristic) is kept.
+            if (!service.testCharacteristic(Characteristics.ConfiguredName)) {
+                service.addOptionalCharacteristic(Characteristics.ConfiguredName);
+            }
+            const configuredName = service.getCharacteristic(Characteristics.ConfiguredName);
+            if (!configuredName.value) {
+                configuredName.updateValue(name);
+            }
+        }
         return service;
     }
 
