@@ -15,6 +15,12 @@ history of the versions before the fork is in the upstream repository.
   and no room for the dehumidification mode, which was a separate switch.
   The dehumidification switch keeps its identity in HomeKit; the thermostat
   is removed, so scenes or automations that used it must use the switches.
+- Every Atlantic PassAPC heating and cooling zone now offers the same modes,
+  Off, Heat and Cool, whatever its state. The list used to shrink to Off and
+  the current season while a zone was on, and HomeKit kept that shorter list,
+  so two zones in the same state offered different modes. The season is still
+  chosen by the zone control only: on a zone, Heat and Cool both turn it on in
+  the season of the heat pump, and the tile then shows the real season.
 
 ## 1.0.33
 
