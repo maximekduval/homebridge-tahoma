@@ -4,6 +4,13 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.35
+
+- The switches of an accessory now carry their own name in the Home app
+  (`ConfiguredName`): the mode switches of the Atlantic PassAPC zone control
+  all showed the name of the accessory instead of Heating, Cooling, Auto and
+  Dehumidification. A name given in the Home app is kept.
+
 ## 1.0.34
 
 - The Atlantic PassAPC zone control (the mode selector of the heat pump) is

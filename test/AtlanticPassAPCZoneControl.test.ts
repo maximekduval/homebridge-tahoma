@@ -4,6 +4,7 @@ vi.mock('../src/Platform', () => ({
     Characteristics: {
         TargetHeatingCoolingState: { OFF: 0, HEAT: 1, COOL: 2, AUTO: 3 },
         CurrentHeatingCoolingState: { OFF: 0, HEAT: 1, COOL: 2 },
+        ConfiguredName: 'ConfiguredName',
         Name: 'Name',
         On: 'On',
     },
@@ -29,6 +30,7 @@ function makeAccessory() {
                 setCharacteristic: () => service,
                 setPrimaryService: () => service,
                 addOptionalCharacteristic: () => service,
+                testCharacteristic: (c: string) => characteristics.has(c),
                 getCharacteristic: (c: string) => {
                     if (!characteristics.has(c)) {
                         characteristics.set(c, new FakeCharacteristic(String(c)));
@@ -68,6 +70,24 @@ describe('AtlanticPassAPCZoneControl services', () => {
             ['Switch', 'auto'],
             ['Switch', 'dehumidifier'],
         ]);
+    });
+});
+
+describe('AtlanticPassAPCZoneControl switch names', () => {
+    it('names each switch with ConfiguredName, which the Home app shows', () => {
+        const { services } = makeZoneControl({});
+        expect(services.map((s: any) => s.getCharacteristic('ConfiguredName').value)).toEqual([
+            'Chauffage', 'Climatisation', 'Auto', 'Déshumidification',
+        ]);
+    });
+
+    it('keeps a name given in the Home app', () => {
+        const { mapper, services } = makeZoneControl({});
+        services[0].getCharacteristic('ConfiguredName').updateValue('Mon chauffage');
+        mapper.accessory.getServiceById = (_t: string, subtype: string) =>
+            services.find((s: any) => s.subtype === subtype);
+        mapper.registerServices();
+        expect(services[0].getCharacteristic('ConfiguredName').value).toBe('Mon chauffage');
     });
 });
 
