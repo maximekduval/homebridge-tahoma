@@ -4,7 +4,7 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
-## 1.0.35
+## 1.0.36
 
 - With `debug` enabled, every device found on the account is now described in
   the log at startup, excluded devices included: its model
@@ -12,6 +12,13 @@ history of the versions before the fork is in the upstream repository.
   with its current value. This shows what a hidden device offers (for example
   the energy or hot water states of a water heater) before deciding to expose
   it.
+
+## 1.0.35
+
+- The switches of an accessory now carry their own name in the Home app
+  (`ConfiguredName`): the mode switches of the Atlantic PassAPC zone control
+  all showed the name of the accessory instead of Heating, Cooling, Auto and
+  Dehumidification. A name given in the Home app is kept.
 
 ## 1.0.34
 
