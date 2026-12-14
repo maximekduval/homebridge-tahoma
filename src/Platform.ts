@@ -1,7 +1,7 @@
 import { API, Characteristic, DynamicPlatformPlugin, Logger, PlatformAccessory, PlatformConfig, Service } from 'homebridge';
 
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings';
-import { Client, Execution, Action } from 'overkiz-client';
+import { Client, Device, Execution, Action } from 'overkiz-client';
 import Mapper from './Mapper';
 import SceneMapper from './SceneMapper';
 import { CustomCharacteristics } from './CustomCharacteristics';
@@ -185,13 +185,18 @@ export class Platform implements DynamicPlatformPlugin {
 
             // loop over the discovered devices and register each one if it has not already been registered
             for (const device of devices) {
-                if (
+                const excluded =
                     this.exclude.includes(device.definition.uiClass) ||
                     this.exclude.includes(device.definition.widgetName) ||
                     this.exclude.includes(device.controllableName) ||
                     this.exclude.includes(device.label) ||
-                    this.exclude.includes(device.protocol)
-                ) {
+                    this.exclude.includes(device.protocol);
+                if (this.config.debug) {
+                    // Excluded devices included: this is how to find out what a
+                    // hidden device offers before exposing it.
+                    describeDevice(device, excluded).forEach((line) => this.log.info(`${GREY}${line}${RESET}`));
+                }
+                if (excluded) {
                     continue;
                 }
 
@@ -349,4 +354,25 @@ export class Platform implements DynamicPlatformPlugin {
         }
         return label;
     }
+}
+
+/**
+ * Lines describing a device as the cloud reports it: model, commands and
+ * every state with its current value. Logged at startup in debug mode.
+ */
+export function describeDevice(device: Device, excluded = false): Array<string> {
+    const lines = [
+        `Device ${device.label}${excluded ? ' (excluded)' : ''}: ` +
+        `${device.definition.uiClass} > ${device.definition.widgetName} > ${device.controllableName}`,
+        `  commands: ${device.definition.commands.map((c) => c.commandName).sort().join(', ') || 'none'}`,
+    ];
+    const states = [...device.states].sort((a, b) => a.name.localeCompare(b.name));
+    if (states.length === 0) {
+        lines.push('  states: none');
+    }
+    for (const state of states) {
+        const value = typeof state.value === 'object' ? JSON.stringify(state.value) : String(state.value);
+        lines.push(`  state ${state.name} = ${value}`);
+    }
+    return lines;
 }

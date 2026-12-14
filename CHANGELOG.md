@@ -4,6 +4,15 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.35
+
+- With `debug` enabled, every device found on the account is now described in
+  the log at startup, excluded devices included: its model
+  (`uiClass > widgetName > controllableName`), its commands and each state
+  with its current value. This shows what a hidden device offers (for example
+  the energy or hot water states of a water heater) before deciding to expose
+  it.
+
 ## 1.0.34
 
 - The Atlantic PassAPC zone control (the mode selector of the heat pump) is
