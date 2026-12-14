@@ -4,6 +4,18 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.34
+
+- The Atlantic PassAPC zone control (the mode selector of the heat pump) is
+  now exposed as one switch per mode: Heating, Cooling, Auto and
+  Dehumidification. The switches work as radio buttons: turning one on
+  selects its mode and turns the others off, turning the active one off stops
+  the system. It used to be a thermostat with a dial that meant nothing (this
+  device has no temperature sensor and no setpoint: 0° and 10° were shown)
+  and no room for the dehumidification mode, which was a separate switch.
+  The dehumidification switch keeps its identity in HomeKit; the thermostat
+  is removed, so scenes or automations that used it must use the switches.
+
 ## 1.0.33
 
 - A heating command still waiting for the previous one and replaced by a newer

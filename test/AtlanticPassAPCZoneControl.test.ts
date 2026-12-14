@@ -45,68 +45,121 @@ function makeAccessory() {
 function makeZoneControl(states: Record<string, unknown>) {
     const platform = new FakePlatform();
     const device = new FakeDevice({ widgetName: 'AtlanticPassAPCZoneControl', states });
-    const mapper = new ZoneControl(platform as any, makeAccessory() as any, device as any) as any;
-    // Characteristics are wired by hand, as in HeatingSystem.test.ts: under the
-    // test transpiler, class fields are re-initialised after the base constructor
-    // has registered the services.
-    mapper.currentState = new FakeCharacteristic('CurrentHeatingCoolingState');
-    mapper.targetState = new FakeCharacteristic('TargetHeatingCoolingState');
-    mapper.dehumidifier = new FakeCharacteristic('On', false);
-    return { platform, device, mapper };
+    const accessory = makeAccessory();
+    const mapper = new ZoneControl(platform as any, accessory as any, device as any) as any;
+    const services = mapper.registerServices();
+    const switches = Object.fromEntries(
+        mapper.MODE_SWITCHES.map((s: any) => [s.subtype, s.on as FakeCharacteristic]),
+    ) as Record<string, FakeCharacteristic>;
+    return { platform, device, mapper, services, switches };
 }
 
-describe('AtlanticPassAPCZoneControl.computeStates', () => {
-    it('does not report Heat while the main controller is dehumidifying', () => {
-        const { mapper } = makeZoneControl({ 'io:PassAPCOperatingModeState': 'drying' });
-        mapper.computeStates();
-        expect(mapper.targetState.value).toBe(0); // OFF
-        expect(mapper.currentState.value).toBe(0); // OFF
-        expect(mapper.dehumidifier.value).toBe(true);
-    });
+/** The switches that are on. */
+function onSwitches(switches: Record<string, FakeCharacteristic>) {
+    return Object.keys(switches).filter((k) => switches[k].value === true);
+}
 
-    it('turns the dehumidifier switch off when back to heating', () => {
-        const { mapper, device } = makeZoneControl({ 'io:PassAPCOperatingModeState': 'drying' });
-        mapper.computeStates();
-        device.set('io:PassAPCOperatingModeState', 'heating');
-        mapper.computeStates();
-        expect(mapper.targetState.value).toBe(1); // HEAT
-        expect(mapper.currentState.value).toBe(1); // HEAT
-        expect(mapper.dehumidifier.value).toBe(false);
-    });
-
-    it('reports AUTO when the heating/cooling auto switch is on', () => {
-        const { mapper } = makeZoneControl({
-            'io:PassAPCOperatingModeState': 'cooling',
-            'core:HeatingCoolingAutoSwitchState': 'on',
-        });
-        mapper.computeStates();
-        expect(mapper.targetState.value).toBe(3); // AUTO
-        expect(mapper.currentState.value).toBe(2); // COOL
-    });
-
-    it('reports AUTO when the operating mode itself is auto', () => {
-        const { mapper } = makeZoneControl({ 'io:PassAPCOperatingModeState': 'auto' });
-        mapper.computeStates();
-        expect(mapper.targetState.value).toBe(3); // AUTO
-        expect(mapper.dehumidifier.value).toBe(false);
+describe('AtlanticPassAPCZoneControl services', () => {
+    it('exposes one switch per mode and no thermostat', () => {
+        const { services } = makeZoneControl({});
+        expect(services.map((s: any) => [s.UUID, s.subtype])).toEqual([
+            ['Switch', 'heating'],
+            ['Switch', 'cooling'],
+            ['Switch', 'auto'],
+            ['Switch', 'dehumidifier'],
+        ]);
     });
 });
 
-describe('AtlanticPassAPCZoneControl dehumidifier switch', () => {
-    it('sends the drying operating mode when switched on', () => {
+describe('AtlanticPassAPCZoneControl.computeStates', () => {
+    it.each([
+        [{ 'io:PassAPCOperatingModeState': 'heating' }, ['heating']],
+        [{ 'io:PassAPCOperatingModeState': 'cooling' }, ['cooling']],
+        [{ 'io:PassAPCOperatingModeState': 'drying' }, ['dehumidifier']],
+        [{ 'io:PassAPCOperatingModeState': 'auto' }, ['auto']],
+        [{ 'io:PassAPCOperatingModeState': 'cooling', 'core:HeatingCoolingAutoSwitchState': 'on' }, ['auto']],
+        [{ 'io:PassAPCOperatingModeState': 'stop' }, []],
+    ])('shows %j as %j', (states, expected) => {
+        const { mapper, switches } = makeZoneControl(states);
+        mapper.computeStates();
+        expect(onSwitches(switches)).toEqual(expected);
+    });
+
+    it('moves from drying back to heating', () => {
+        const { mapper, device, switches } = makeZoneControl({ 'io:PassAPCOperatingModeState': 'drying' });
+        mapper.computeStates();
+        device.set('io:PassAPCOperatingModeState', 'heating');
+        mapper.computeStates();
+        expect(onSwitches(switches)).toEqual(['heating']);
+    });
+
+    it('leaves the switches alone for an unknown mode', () => {
+        const { mapper, switches } = makeZoneControl({ 'io:PassAPCOperatingModeState': 'heating' });
+        mapper.computeStates();
+        mapper.device.set('io:PassAPCOperatingModeState', 'unknown');
+        mapper.computeStates();
+        expect(onSwitches(switches)).toEqual(['heating']);
+    });
+});
+
+describe('AtlanticPassAPCZoneControl mode commands', () => {
+    const sent = (mapper: any, mode: string) =>
+        mapper.getTargetStateCommands(mode).map((c: any) => [c.name, c.parameters]);
+
+    it('turns the auto switch off for a fixed mode', () => {
         const { mapper } = makeZoneControl({});
-        const commands = mapper.getDehumidifierCommands(true);
-        expect(commands.map((c: any) => [c.name, c.parameters])).toEqual([
+        expect(sent(mapper, 'heating')).toEqual([
+            ['setPassAPCOperatingMode', ['heating']],
+            ['setHeatingCoolingAutoSwitch', ['off']],
+        ]);
+        expect(sent(mapper, 'cooling')).toEqual([
+            ['setPassAPCOperatingMode', ['cooling']],
+            ['setHeatingCoolingAutoSwitch', ['off']],
+        ]);
+        expect(sent(mapper, 'drying')).toEqual([
             ['setPassAPCOperatingMode', ['drying']],
             ['setHeatingCoolingAutoSwitch', ['off']],
         ]);
     });
 
-    it('stops the system when switched off', () => {
+    it('selects auto with the heating/cooling auto switch', () => {
         const { mapper } = makeZoneControl({});
-        const commands = mapper.getDehumidifierCommands(false);
-        expect(commands.map((c: any) => [c.name, c.parameters])).toEqual([
-            ['setPassAPCOperatingMode', ['stop']],
+        expect(sent(mapper, 'auto')).toEqual([
+            ['setPassAPCOperatingMode', ['heating']],
+            ['setHeatingCoolingAutoSwitch', ['on']],
         ]);
+    });
+
+    it('stops the system', () => {
+        const { mapper } = makeZoneControl({});
+        expect(sent(mapper, 'stop')).toEqual([['setPassAPCOperatingMode', ['stop']]]);
+    });
+});
+
+describe('AtlanticPassAPCZoneControl switches', () => {
+    it('turning a switch on selects its mode and turns the others off', async () => {
+        const { mapper, switches } = makeZoneControl({ 'io:PassAPCOperatingModeState': 'heating' });
+        mapper.computeStates();
+        const setTargetState = vi.spyOn(mapper, 'setTargetState').mockResolvedValue(undefined);
+        await switches.cooling.emitSet(true);
+        expect(setTargetState).toHaveBeenCalledWith('cooling');
+        expect(onSwitches(switches)).toEqual(['cooling']);
+    });
+
+    it('turning the active switch off stops the system', async () => {
+        const { mapper, switches } = makeZoneControl({ 'io:PassAPCOperatingModeState': 'drying' });
+        mapper.computeStates();
+        const setTargetState = vi.spyOn(mapper, 'setTargetState').mockResolvedValue(undefined);
+        await switches.dehumidifier.emitSet(false);
+        expect(setTargetState).toHaveBeenCalledWith('stop');
+        expect(onSwitches(switches)).toEqual([]);
+    });
+
+    it('shows the mode of the device again when the command fails', async () => {
+        const { mapper, switches } = makeZoneControl({ 'io:PassAPCOperatingModeState': 'heating' });
+        mapper.computeStates();
+        vi.spyOn(mapper, 'executeCommands').mockRejectedValue(new Error('cloud down'));
+        await expect(switches.cooling.emitSet(true)).rejects.toBeDefined();
+        expect(onSwitches(switches)).toEqual(['heating']);
     });
 });

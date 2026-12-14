@@ -114,8 +114,10 @@ export default abstract class Mapper {
     private translate(value: string) {
         switch (value) {
             case 'boost': return 'Boost';
-            case 'dehumidifier': return 'Déshumidificateur';
+            case 'cooling': return 'Climatisation';
+            case 'dehumidifier': return 'Déshumidification';
             case 'drying': return 'Séchage';
+            case 'heating': return 'Chauffage';
             default: return value.charAt(0).toUpperCase() + value.slice(1);
         }
     }

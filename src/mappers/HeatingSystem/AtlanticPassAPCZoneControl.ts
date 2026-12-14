@@ -1,6 +1,6 @@
-import { Characteristic, Perms } from 'homebridge';
+import { Characteristic, Service } from 'homebridge';
 import { Characteristics, Services } from '../../Platform';
-import { Command, ExecutionState } from 'overkiz-client';
+import { Command } from 'overkiz-client';
 import HeatingSystem from '../HeatingSystem';
 
 // Values reported by io:PassAPCOperatingModeState / accepted by setPassAPCOperatingMode.
@@ -12,84 +12,101 @@ enum PassAPCOperatingMode {
     Stop = 'stop',
 }
 
+interface IModeSwitch {
+    mode: PassAPCOperatingMode;
+    on?: Characteristic;
+    subtype: string;
+}
+
+/**
+ * Mode selector of an Atlantic PassAPC heat pump. It has no temperature
+ * sensor and no setpoint of its own (those belong to the zones), so a HomeKit
+ * Thermostat showed a meaningless dial (0° / 10°) and had no room for the
+ * drying mode. Each mode is exposed instead as a switch; the switches act as
+ * radio buttons: turning one on selects its mode, turning the active one off
+ * stops the system, and all of them off means "stopped".
+ */
 export default class AtlanticPassAPCZoneControl extends HeatingSystem {
-    protected TARGET_MODES = [
-        Characteristics.TargetHeatingCoolingState.AUTO,
-        Characteristics.TargetHeatingCoolingState.HEAT,
-        Characteristics.TargetHeatingCoolingState.COOL,
-        Characteristics.TargetHeatingCoolingState.OFF,
+    // The subtype of the drying switch is kept from the previous versions, so
+    // that HomeKit keeps that switch (room, scenes) when updating.
+    protected readonly MODE_SWITCHES: Array<IModeSwitch> = [
+        { mode: PassAPCOperatingMode.Heating, subtype: 'heating' },
+        { mode: PassAPCOperatingMode.Cooling, subtype: 'cooling' },
+        { mode: PassAPCOperatingMode.Auto, subtype: 'auto' },
+        { mode: PassAPCOperatingMode.Drying, subtype: 'dehumidifier' },
     ];
 
-    // HomeKit's Thermostat has no "dry" mode: the dehumidifier mode is exposed
-    // as a dedicated switch next to the thermostat.
-    protected dehumidifier: Characteristic | undefined;
-
-    protected registerServices() {
-        const services = super.registerServices();
-        const dehumidifier = this.registerService(Services.Switch, 'dehumidifier');
-        this.dehumidifier = dehumidifier.getCharacteristic(Characteristics.On);
-        this.dehumidifier.onSet((value) => {
-            this.setDehumidifier(value).catch(e => this.error('setDehumidifier failed:', e));
+    protected registerServices(): Array<Service> {
+        return this.MODE_SWITCHES.map((modeSwitch) => {
+            const service = this.registerService(Services.Switch, modeSwitch.subtype);
+            modeSwitch.on = service.getCharacteristic(Characteristics.On);
+            modeSwitch.on.onSet((value) => this.onModeSwitchWrite(modeSwitch, Boolean(value)));
+            return service;
         });
-        services.push(dehumidifier);
-        return services;
     }
 
-    protected registerMainService() {
-        const service = super.registerMainService();
-        this.targetTemperature?.setProps({ perms: [Perms.PAIRED_READ, Perms.EVENTS] });
-        return service;
+    protected onModeSwitchWrite(modeSwitch: IModeSwitch, value: boolean): Promise<void> {
+        const mode = value ? modeSwitch.mode : PassAPCOperatingMode.Stop;
+        // Radio buttons: the other switches go off at once, the device states
+        // confirm it once the command is done.
+        this.showMode(mode);
+        return this.answerHomeKit(this.setTargetState(mode), this.describeTargetState(mode));
     }
 
-    protected getTargetStateCommands(value): Command | Array<Command> {
-        switch (value) {
-            case Characteristics.TargetHeatingCoolingState.AUTO:
+    protected getTargetStateCommands(mode: PassAPCOperatingMode): Array<Command> {
+        switch (mode) {
+            case PassAPCOperatingMode.Auto:
                 return [
                     new Command('setPassAPCOperatingMode', PassAPCOperatingMode.Heating),
                     new Command('setHeatingCoolingAutoSwitch', 'on'),
                 ];
 
-            case Characteristics.TargetHeatingCoolingState.HEAT:
+            case PassAPCOperatingMode.Heating:
+            case PassAPCOperatingMode.Cooling:
+            case PassAPCOperatingMode.Drying:
                 return [
-                    new Command('setPassAPCOperatingMode', PassAPCOperatingMode.Heating),
-                    new Command('setHeatingCoolingAutoSwitch', 'off'),
-                ];
-
-            case Characteristics.TargetHeatingCoolingState.COOL:
-                return [
-                    new Command('setPassAPCOperatingMode', PassAPCOperatingMode.Cooling),
+                    new Command('setPassAPCOperatingMode', mode),
                     new Command('setHeatingCoolingAutoSwitch', 'off'),
                 ];
 
             default:
-            case Characteristics.TargetHeatingCoolingState.OFF:
-                return [
-                    new Command('setPassAPCOperatingMode', PassAPCOperatingMode.Stop),
-                ];
+                return [new Command('setPassAPCOperatingMode', PassAPCOperatingMode.Stop)];
         }
     }
 
-    protected getDehumidifierCommands(value): Array<Command> {
-        if (value) {
-            return [
-                new Command('setPassAPCOperatingMode', PassAPCOperatingMode.Drying),
-                new Command('setHeatingCoolingAutoSwitch', 'off'),
-            ];
-        }
-        return [new Command('setPassAPCOperatingMode', PassAPCOperatingMode.Stop)];
-    }
-
-    protected async setDehumidifier(value) {
-        const action = await this.executeCommands(this.getDehumidifierCommands(value));
-        action.on('update', (state) => {
-            if (state === ExecutionState.FAILED) {
-                this.dehumidifier?.updateValue(!value);
-            }
-        });
-    }
-
-    protected getTargetTemperatureCommands(value): Command | Array<Command> {
+    protected getTargetTemperatureCommands(): Array<Command> {
         return [];
+    }
+
+    /** The mode the device is in, as one of the switches (or Stop). */
+    protected readMode(): PassAPCOperatingMode | undefined {
+        const isAuto = this.device.get('core:HeatingCoolingAutoSwitchState') === 'on';
+        const mode = this.device.get('io:PassAPCOperatingModeState');
+        switch (mode) {
+            case PassAPCOperatingMode.Heating:
+            case PassAPCOperatingMode.Cooling:
+                return isAuto ? PassAPCOperatingMode.Auto : mode;
+            case PassAPCOperatingMode.Auto:
+            case PassAPCOperatingMode.Drying:
+            case PassAPCOperatingMode.Stop:
+                return mode;
+            default:
+                return undefined;
+        }
+    }
+
+    protected showMode(mode: PassAPCOperatingMode) {
+        for (const modeSwitch of this.MODE_SWITCHES) {
+            modeSwitch.on?.updateValue(modeSwitch.mode === mode);
+        }
+    }
+
+    /** After a command that did not go through: show the mode of the device. */
+    protected restoreTargetState() {
+        const mode = this.readMode();
+        if (mode !== undefined) {
+            this.showMode(mode);
+        }
     }
 
     protected onStateChanged(name, value) {
@@ -105,45 +122,8 @@ export default class AtlanticPassAPCZoneControl extends HeatingSystem {
     }
 
     protected computeStates() {
-        const isAuto = this.device.get('core:HeatingCoolingAutoSwitchState') === 'on';
-        let targetState;
-        let currentState;
-        switch (this.device.get('io:PassAPCOperatingModeState')) {
-            case PassAPCOperatingMode.Heating:
-                targetState = isAuto
-                    ? Characteristics.TargetHeatingCoolingState.AUTO
-                    : Characteristics.TargetHeatingCoolingState.HEAT;
-                currentState = Characteristics.CurrentHeatingCoolingState.HEAT;
-                break;
-            case PassAPCOperatingMode.Cooling:
-                targetState = isAuto
-                    ? Characteristics.TargetHeatingCoolingState.AUTO
-                    : Characteristics.TargetHeatingCoolingState.COOL;
-                currentState = Characteristics.CurrentHeatingCoolingState.COOL;
-                break;
-            case PassAPCOperatingMode.Auto:
-                targetState = Characteristics.TargetHeatingCoolingState.AUTO;
-                break;
-            case PassAPCOperatingMode.Drying:
-                // Neither heating nor cooling: the thermostat shows "Off" and the
-                // dehumidifier switch carries the mode. Previously this state was
-                // ignored, so HomeKit kept showing the last mode (often "Heat").
-                targetState = Characteristics.TargetHeatingCoolingState.OFF;
-                currentState = Characteristics.CurrentHeatingCoolingState.OFF;
-                break;
-            case PassAPCOperatingMode.Stop:
-                targetState = Characteristics.TargetHeatingCoolingState.OFF;
-                currentState = Characteristics.CurrentHeatingCoolingState.OFF;
-                break;
-        }
-
-        if (currentState !== undefined) {
-            this.currentState?.updateValue(currentState);
-        }
-
-        if (targetState !== undefined && this.isIdle) {
-            this.targetState?.updateValue(targetState);
-            this.dehumidifier?.updateValue(this.device.get('io:PassAPCOperatingModeState') === PassAPCOperatingMode.Drying);
+        if (this.isIdle) {
+            this.restoreTargetState();
         }
     }
 }
