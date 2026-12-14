@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 
 // NB: no vi.mock('../src/Platform') here — unlike the mapper tests, we exercise
 // the real module to test its refreshPeriod translation.
-import { Platform, resolveRefreshPeriod, shouldRefreshOnStartup } from '../src/Platform';
+import { Platform, describeDevice, resolveRefreshPeriod, shouldRefreshOnStartup } from '../src/Platform';
+import type { Device } from 'overkiz-client';
 
 // Mirror of how overkiz-client turns the resolved refreshPeriod into a timer:
 //   Client:               refreshPeriod = (config.refreshPeriod || 30) * 60   // seconds
@@ -91,5 +92,39 @@ describe('Platform.resyncDeviceStates', () => {
         await resync(self);
 
         expect(refreshDevices).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('describeDevice', () => {
+    const device = {
+        label: 'Water heater',
+        controllableName: 'io:SomeHotWaterComponent',
+        definition: {
+            uiClass: 'WaterHeatingSystem',
+            widgetName: 'DomesticHotWaterProduction',
+            commands: [{ commandName: 'setDHWMode', nparams: 1 }, { commandName: 'refreshStates', nparams: 0 }],
+        },
+        states: [
+            { name: 'core:WaterTemperatureState', type: 2, value: 52 },
+            { name: 'core:OperatingModeState', type: 11, value: { relaunch: 'off', absence: 'off' } },
+        ],
+    } as unknown as Device;
+
+    it('lists the model, sorted commands and every state with its value', () => {
+        expect(describeDevice(device, true)).toEqual([
+            'Device Water heater (excluded): WaterHeatingSystem > DomesticHotWaterProduction > io:SomeHotWaterComponent',
+            '  commands: refreshStates, setDHWMode',
+            '  state core:OperatingModeState = {"relaunch":"off","absence":"off"}',
+            '  state core:WaterTemperatureState = 52',
+        ]);
+    });
+
+    it('says when a device has no state', () => {
+        const stateless = { ...device, states: [], definition: { ...device.definition, commands: [] } } as unknown as Device;
+        expect(describeDevice(stateless)).toEqual([
+            'Device Water heater: WaterHeatingSystem > DomesticHotWaterProduction > io:SomeHotWaterComponent',
+            '  commands: none',
+            '  states: none',
+        ]);
     });
 });
