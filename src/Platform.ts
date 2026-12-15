@@ -191,11 +191,12 @@ export class Platform implements DynamicPlatformPlugin {
                     this.exclude.includes(device.controllableName) ||
                     this.exclude.includes(device.label) ||
                     this.exclude.includes(device.protocol);
-                if (this.config.debug) {
-                    // Excluded devices included: this is how to find out what a
-                    // hidden device offers before exposing it.
-                    describeDevice(device, excluded).forEach((line) => this.log.info(`${GREY}${line}${RESET}`));
-                }
+                // Excluded devices included: this is how to find out what a
+                // hidden device offers before exposing it. Shown with the
+                // plugin's debug option, or with the Homebridge debug mode (-D).
+                describeDevice(device, excluded).forEach((line) => this.config.debug
+                    ? this.log.info(`${GREY}${line}${RESET}`)
+                    : this.log.debug(line));
                 if (excluded) {
                     continue;
                 }
