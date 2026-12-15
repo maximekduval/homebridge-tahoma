@@ -30,6 +30,9 @@ export default class HeatingSystem extends Mapper {
     // A heating device handles one command at a time: a second one sent while
     // the first runs makes both fail (DEVICE_DEFECT, DATA_TRANSPORT_SERVICE_ERROR).
     protected SERIALIZE_EXECUTIONS = true;
+    // Heating commands the box only queues are applied about a minute later:
+    // HomeKit keeps the requested value meanwhile (see Mapper.holdQueued).
+    protected HOLD_QUEUED_COMMANDS = true;
     // Only the last setpoint written within this delay is sent. Choosing 19
     // then 18.5 a second later sends 18.5 alone, instead of two commands that
     // collide on the device.

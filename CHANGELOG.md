@@ -4,6 +4,21 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.0.37
+
+- A heating command that the box only queues (the cloud ends it with
+  `QUEUED_GATEWAY_SIDE`, as for nearly every "on" of an Atlantic PassAPC zone)
+  no longer makes the tile go back to the old state while the box waits: the
+  tile keeps the requested value until the device reports it, at most 2
+  minutes (`queued by the box, waiting for the device`, then `applied by the
+  device after 52.0s`). Before, a zone just turned on showed Off for about a
+  minute.
+- If the device still does not have it after 2 minutes, the command is sent
+  once more (`not applied by the device after 120.0s, sending again`). If that one
+  is not applied either, the tile shows the real state again.
+- A newer command replaces a queued one of the same kind: turning a zone off
+  while its "on" is queued does not send the "on" again.
+
 ## 1.0.36
 
 - With `debug` enabled, every device found on the account is now described in
