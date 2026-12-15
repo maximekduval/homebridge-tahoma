@@ -5,6 +5,11 @@ import { Platform } from './Platform';
 import { GREY } from './colors';
 import { describeFailure, formatDuration, rawCommand } from './commandLabels';
 
+// The box accepted the commands but has not run them yet. Seen on Atlantic
+// PassAPC zones for nearly every "on" command: they are applied about a
+// minute later, and the cloud reports nothing more for this execution.
+const QUEUED_GATEWAY_SIDE = 'QUEUED_GATEWAY_SIDE';
+
 export default abstract class Mapper {
     protected log: Logger;
     private postponeTimer;
@@ -31,6 +36,25 @@ export default abstract class Mapper {
     // The last execution started by this mapper: `ended` resolves when it has
     // ended, `running` is true until then.
     private lastExecution: { ended: Promise<void>; running: boolean } = { ended: Promise.resolve(), running: false };
+
+    // When true, commands that the box only queues (the execution ends with
+    // QUEUED_GATEWAY_SIDE) keep HomeKit on the requested value until the device
+    // reports it, at most QUEUED_HOLD_DELAY. The box applies them about a
+    // minute later; without the hold the tile showed the old state meanwhile
+    // (e.g. Off for a zone just turned on). Opt-in: the commands must map to
+    // states the device reports (see commandsApplied).
+    protected HOLD_QUEUED_COMMANDS = false;
+    protected readonly QUEUED_HOLD_DELAY = 120_000;
+    private queuedHold?: {
+        commands: Array<Command>;
+        resent: boolean;
+        since: number;
+        timer: ReturnType<typeof setTimeout>;
+    };
+
+    // Set while the held commands are sent again, so that a second
+    // QUEUED_GATEWAY_SIDE does not trigger a third sending.
+    private resendingQueued = false;
 
     constructor(
         protected readonly platform: Platform,
@@ -227,6 +251,7 @@ export default abstract class Mapper {
             this.mergeCommands(this.actionPromise.action, commandList);
             this.debug(this.describeCommands(commandList) + ': merged into the command not sent yet');
         } else {
+            this.dropSupersededHold(commandList);
             this.inFlight++;
             const previous = this.lastExecution;
             let markEnded!: () => void;
@@ -322,6 +347,8 @@ export default abstract class Mapper {
                 } else if (state === ExecutionState.TIMED_OUT) {
                     this.warn(`${description}: no result from the cloud after 2 minutes (TIMED_OUT), reading the device state again`);
                     this.resyncStates();
+                } else if (terminal && state === QUEUED_GATEWAY_SIDE && this.HOLD_QUEUED_COMMANDS && !settled) {
+                    this.holdQueued(action.commands, description, took);
                 } else if (terminal) {
                     // The cloud closed the execution on a state that is neither
                     // COMPLETED nor FAILED: log it, or the command seems to end
@@ -396,6 +423,109 @@ export default abstract class Mapper {
                 this.device.sensors.forEach((sensor) => this.onStatesChanged(sensor.states, true));
             })
             .catch((error) => this.debug('State resync after timeout failed:', error?.message ?? error));
+    }
+
+    /**
+     * Whether the device reports what the commands set: `setXyz(value)` and
+     * `setXyzState(value)` are applied when the device has a state ending in
+     * `:XyzState` with that value.
+     * A command with no such state cannot be checked and counts as applied.
+     */
+    protected commandsApplied(commands: ReadonlyArray<Command>): boolean {
+        const names = this.device.states.map((state) => state.name);
+        return commands.every((command) => {
+            const match = /^set(\w+?)(State)?$/.exec(command.name);
+            const stateName = match ? names.find((name) => name.endsWith(':' + match[1] + 'State')) : undefined;
+            if (stateName === undefined || command.parameters.length !== 1) {
+                return true;
+            }
+            const expected = command.parameters[0];
+            const reported = this.device.get(stateName);
+            if (typeof expected === 'number') {
+                return Math.abs(Number(reported) - expected) < 0.25;
+            }
+            return String(reported) === String(expected);
+        });
+    }
+
+    /** The box queued the commands: keep HomeKit on them until the device has them. */
+    private holdQueued(commands: Array<Command>, description: string, took: string) {
+        const resent = this.resendingQueued;
+        this.resendingQueued = false;
+        if (this.commandsApplied(commands)) {
+            this.info(`${description}: queued by the box${took}, the device already has it`);
+            return;
+        }
+        const held = this.queuedHold?.commands.filter((c) => !commands.some((n) => n.name === c.name)) ?? [];
+        if (this.queuedHold !== undefined) {
+            clearTimeout(this.queuedHold.timer);
+        }
+        this.info(`${description}: queued by the box${took}, waiting for the device`);
+        this.queuedHold = {
+            commands: [...held, ...commands],
+            resent,
+            since: Date.now(),
+            timer: setTimeout(() => this.onQueuedHoldTimeout(), this.QUEUED_HOLD_DELAY),
+        };
+    }
+
+    private onQueuedHoldTimeout() {
+        const hold = this.queuedHold;
+        if (hold === undefined) {
+            return;
+        }
+        const description = this.describeCommands(hold.commands);
+        if (this.commandsApplied(hold.commands)) {
+            this.info(`${description}: applied by the device after ${formatDuration(Date.now() - hold.since)}`);
+            this.endQueuedHold();
+            this.showDeviceStates();
+            return;
+        }
+        this.endQueuedHold();
+        if (hold.resent) {
+            this.warn(`${description}: still not applied by the device, HomeKit shows the real state again`);
+            this.resyncStates();
+            return;
+        }
+        this.warn(`${description}: not applied by the device after ${formatDuration(this.QUEUED_HOLD_DELAY)}, sending again`);
+        this.resendingQueued = true;
+        this.executeCommands(hold.commands, false, 'sent again')
+            .then((action) => action.on('update', (state) => {
+                if (state === ExecutionState.FAILED) {
+                    this.showDeviceStates();
+                }
+            }))
+            .catch(() => {
+                this.resendingQueued = false;
+                this.showDeviceStates();
+            });
+    }
+
+    /** A newer command replaces the held commands of the same name. */
+    private dropSupersededHold(commands: ReadonlyArray<Command>) {
+        if (this.queuedHold === undefined) {
+            return;
+        }
+        this.queuedHold.commands = this.queuedHold.commands.filter((c) => !commands.some((n) => n.name === c.name));
+        if (this.queuedHold.commands.length === 0) {
+            this.endQueuedHold();
+        }
+    }
+
+    private endQueuedHold() {
+        if (this.queuedHold !== undefined) {
+            clearTimeout(this.queuedHold.timer);
+            this.queuedHold = undefined;
+        }
+    }
+
+    /** Push every state of the device to HomeKit, as at startup. */
+    private showDeviceStates() {
+        if (this.stateless || !this.isIdle) {
+            return;
+        }
+        this.onStatesChanged(this.device.states, true);
+        this.device.sensors.forEach((sensor) => this.onStatesChanged(sensor.states, true));
     }
 
     private isTerminalState(state): boolean {
@@ -476,6 +606,20 @@ export default abstract class Mapper {
     }
 
     protected onStatesChanged(states: Array<State>, init = false) {
+        if (this.queuedHold !== undefined && !init) {
+            if (!this.commandsApplied(this.queuedHold.commands)) {
+                // Not applied yet: a state reported meanwhile is the old one,
+                // HomeKit keeps the requested value. All the states are shown
+                // again when the hold ends.
+                return;
+            }
+            this.info(`${this.describeCommands(this.queuedHold.commands)}: applied by the device after `
+                + formatDuration(Date.now() - this.queuedHold.since));
+            this.endQueuedHold();
+            // States skipped during the hold are shown too, not only this batch.
+            this.showDeviceStates();
+            return;
+        }
         states.forEach((state: State) => {
             if (!init) {
                 this.debug(state.name + ' => ' + state.value);
@@ -492,7 +636,8 @@ export default abstract class Mapper {
         // counter closes the window between issuing a command and the execId
         // becoming known, during which the pool check alone would wrongly
         // report idle and let a stale state echo overwrite the new value.
-        return this.inFlight === 0 && !this.platform.client.hasExecution(this.executionId);
+        return this.inFlight === 0 && this.queuedHold === undefined
+            && !this.platform.client.hasExecution(this.executionId);
     }
 
     async cancelExecution() {
