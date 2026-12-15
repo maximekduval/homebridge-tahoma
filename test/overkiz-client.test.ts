@@ -266,3 +266,23 @@ describe('overkiz-client event polling after errors', () => {
         }
     });
 });
+
+describe('applyOverkizSensorFixes', () => {
+    it('attaches the energy meter of a water heater to the water heater of the same address', async () => {
+        const { applyOverkizSensorFixes } = await import('../src/overkizClientFixes');
+        const Device = (await import('overkiz-client/dist/models/Device')).default;
+        applyOverkizSensorFixes(Device);
+        const make = (deviceURL: string, controllableName: string, uiClass: string) =>
+            Object.assign(new Device(), { deviceURL, controllableName, definition: { uiClass, widgetName: '', commands: [] } });
+        const heater = make('io://0000-0000-0000/1111111', 'io:SomeDHWComponent', 'WaterHeatingSystem');
+        const meter = make('io://0000-0000-0000/1111111#2', 'io:DHWCumulatedElectricalEnergyConsumptionIOSystemDeviceSensor', 'ElectricitySensor');
+        const otherHeater = make('io://0000-0000-0000/2222222', 'io:SomeDHWComponent', 'WaterHeatingSystem');
+        const zone = make('io://0000-0000-0000/1111111', 'io:SomeZone', 'HeatingSystem');
+        expect(meter.isSensorOf(heater)).toBe(true);
+        expect(meter.isSensorOf(otherHeater)).toBe(false);
+        expect(meter.isSensorOf(zone)).toBe(false);
+        // Other sensors keep the library's rules.
+        const towelMeter = make('io://0000-0000-0000/3333333#2', 'io:CumulatedElectricalEnergyConsumptionIOSystemDeviceSensor', 'ElectricitySensor');
+        expect(towelMeter.isSensorOf(heater)).toBe(false);
+    });
+});

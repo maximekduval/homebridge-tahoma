@@ -4,7 +4,7 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
-## 1.0.37
+## 1.1.0
 
 - A heating command that the box only queues (the cloud ends it with
   `QUEUED_GATEWAY_SIDE`, as for nearly every "on" of an Atlantic PassAPC zone)
@@ -18,6 +18,25 @@ history of the versions before the fork is in the upstream repository.
   is not applied either, the tile shows the real state again.
 - A newer command replaces a queued one of the same kind: turning a zone off
   while its "on" is queued does not send the "on" again.
+- Atlantic / Thermor heat pump water heaters of the CETHI V4 family
+  (`AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent`) get their own
+  mapper. The generic one sent commands this model does not have, so Off and
+  Boost failed, and the tile showed Off while the water heater was in Auto.
+  - Auto and Manual are the modes of the manufacturer app; Off is the away
+    mode.
+  - The Boost switch starts a boost (7 days, as the manufacturer app does) and
+    stops it.
+  - The setpoint is sent with `setTargetTemperature` (50 to 62 °C).
+  - The tile is orange during a boost, or while the water is below the
+    setpoint when the device reports one. Its power states are counters, not
+    the current power, and are no longer used for that.
+  - Its energy meter (`DHWCumulatedElectricalEnergyConsumptionIOSystemDeviceSensor`)
+    is now attached to the water heater, like the meters of other Atlantic
+    devices: the total electrical energy is shown in kWh on the thermostat
+    with the Eve "Total Consumption" characteristic (Eve app). The meter is no
+    longer a device of its own, so an `exclude` entry for it can be removed.
+- The device descriptions of 1.0.36 are also printed with the Homebridge debug
+  mode (`-D`), not only with the `debug` option of the plugin.
 
 ## 1.0.36
 

@@ -1,5 +1,6 @@
 import ApiClient from 'overkiz-client/dist/ApiClient';
 import OverkizClient, { logger } from 'overkiz-client/dist/Client';
+import Device from 'overkiz-client/dist/models/Device';
 
 /**
  * Fixes to overkiz-client's ApiClient, applied when the plugin loads.
@@ -168,4 +169,42 @@ export function applyOverkizPollingFixes(target: { prototype: object } = Overkiz
             return execId;
         };
     }
+}
+
+const SensorApplied = Symbol.for('homebridge-tahoma-mk.overkizSensorFixes');
+
+/**
+ * Sensors that overkiz-client does not attach to their device. Each one is
+ * then a device of its own, which no mapper exposes, instead of feeding the
+ * device it measures (states of `device.sensors` reach the device's mapper).
+ *
+ *  - Energy meter of Atlantic / Thermor heat pump water heaters: attached to
+ *    the water heater of the same address (component #1).
+ */
+export const ExtraSensorOf: Record<string, (sensor: IDeviceLike, device: IDeviceLike) => boolean> = {
+    'io:DHWCumulatedElectricalEnergyConsumptionIOSystemDeviceSensor': (sensor, device) =>
+        device.definition?.uiClass === 'WaterHeatingSystem' && baseUrl(sensor) === baseUrl(device),
+};
+
+interface IDeviceLike {
+    controllableName: string;
+    deviceURL: string;
+    definition?: { uiClass?: string };
+}
+
+function baseUrl(device: IDeviceLike) {
+    return device.deviceURL.split('#')[0];
+}
+
+export function applyOverkizSensorFixes(target: { prototype: object } = Device) {
+    const prototype = target.prototype as { isSensorOf: (device: IDeviceLike) => boolean | undefined; [SensorApplied]?: boolean };
+    if (prototype[SensorApplied] || typeof prototype.isSensorOf !== 'function') {
+        return;
+    }
+    prototype[SensorApplied] = true;
+    const isSensorOf = prototype.isSensorOf;
+    prototype.isSensorOf = function (this: IDeviceLike, device: IDeviceLike) {
+        const extra = ExtraSensorOf[this.controllableName];
+        return extra ? extra(this, device) : isSensorOf.call(this, device);
+    };
 }
