@@ -7,7 +7,6 @@ import SceneMapper from './SceneMapper';
 import { CustomCharacteristics } from './CustomCharacteristics';
 import { BLUE, GREY, RESET } from './colors';
 import { ExecuteRetryDelays, executeWithRetry } from './executeRetry';
-import { EnergyMeterInfo, MatterApi, MatterEnergyMeter } from './matter/MatterEnergyMeter';
 
 
 export let Services: typeof Service;
@@ -70,10 +69,6 @@ let processHandlersInstalled = false;
 export class Platform implements DynamicPlatformPlugin {
     // this is used to track restored cached accessories
     private readonly accessories: PlatformAccessory[] = [];
-    /** Matter accessories restored from the cache (Homebridge 2 with Matter on). */
-    private readonly matterAccessories: Array<{ UUID: string }> = [];
-    /** Matter accessories published by this run. */
-    private readonly matterUuids = new Set<string>();
     public readonly client: Client;
 
     private readonly exclude: Array<string>;
@@ -177,29 +172,6 @@ export class Platform implements DynamicPlatformPlugin {
         }
     }
 
-    /** Homebridge 2 hands back the cached Matter accessories here. */
-    configureMatterAccessory(accessory: { UUID: string }) {
-        if (!this.matterAccessories.some((a) => a.UUID === accessory.UUID)) {
-            this.matterAccessories.push(accessory);
-        }
-    }
-
-    /**
-     * Publish a Matter outlet that reports the power and energy of a device,
-     * for the Energy view of the Home app. Undefined when the bridge has no
-     * Matter (Homebridge 1, or Matter not turned on for this bridge).
-     */
-    createEnergyMeter(info: EnergyMeterInfo): MatterEnergyMeter | undefined {
-        const matter = (this.api as unknown as { matter?: MatterApi }).matter;
-        if (!matter) {
-            return undefined;
-        }
-        const meter = new MatterEnergyMeter(matter, this.log, PLUGIN_NAME, PLATFORM_NAME, info);
-        this.matterUuids.add(meter.uuid);
-        meter.register();
-        return meter;
-    }
-
     /**
      * This is an example method showing how to register discovered accessories.
      * Accessories must only be registered once, previously created accessories
@@ -282,7 +254,6 @@ export class Platform implements DynamicPlatformPlugin {
 
             const deleted = this.accessories.filter((accessory) => !uuids.includes(accessory.UUID));
             this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, deleted);
-            this.removeStaleMatterAccessories();
             this.retryDelay = DEFAULT_RETRY_DELAY;
 
             // Devices are now registered and their states seeded from the cloud
@@ -305,17 +276,6 @@ export class Platform implements DynamicPlatformPlugin {
             setTimeout(this.discoverDevices.bind(this), this.retryDelay * 1000);
             this.retryDelay = Math.min(this.retryDelay * 2, MAX_RETRY_DELAY);
         }
-    }
-
-    /** Remove the cached Matter accessories of devices that are gone or excluded. */
-    private removeStaleMatterAccessories() {
-        const matter = (this.api as unknown as { matter?: MatterApi }).matter;
-        const stale = this.matterAccessories.filter((a) => !this.matterUuids.has(a.UUID));
-        if (!matter || stale.length === 0) {
-            return;
-        }
-        matter.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale)
-            .catch((error) => this.log.warn('Could not remove old Matter accessories:', error));
     }
 
     private resyncPromise: Promise<void> | null = null;

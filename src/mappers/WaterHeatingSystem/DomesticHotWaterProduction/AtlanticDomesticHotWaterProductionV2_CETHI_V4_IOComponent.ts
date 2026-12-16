@@ -2,7 +2,6 @@ import { Characteristic, Service } from 'homebridge';
 import { Command } from 'overkiz-client';
 import { Characteristics } from '../../../Platform';
 import { CurrentConsumptionCharacteristic, HotWaterProducedCharacteristic } from '../../../CustomCharacteristics';
-import { MatterEnergyMeter } from '../../../matter/MatterEnergyMeter';
 import DomesticHotWaterProduction from '../DomesticHotWaterProduction';
 
 /**
@@ -23,11 +22,6 @@ import DomesticHotWaterProduction from '../DomesticHotWaterProduction';
  * `core:V40WaterVolumeEstimationState` only ever increases, by about the
  * volume heated while the heat pump runs: it is reported as the hot water
  * produced since installation, in litres at 40 °C.
- *
- * HomeKit (HAP) has no power or energy characteristic that the Home app shows.
- * On a bridge with Matter turned on (Homebridge 2), the power and the energy
- * are also published as a Matter outlet, which the Home app shows with live
- * watts and counts in its Energy view.
  */
 export default class AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent extends DomesticHotWaterProduction {
     protected MIN_TEMP = 50;
@@ -50,7 +44,6 @@ export default class AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent e
 
     protected power: Characteristic | undefined;
     protected hotWater: Characteristic | undefined;
-    protected energyMeter: MatterEnergyMeter | undefined;
     /** Last value of each energy counter, in Wh. */
     private readonly energyCounters = new Map<string, number>();
     /** Energy (Wh) and time of the last power computation. */
@@ -65,13 +58,6 @@ export default class AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent e
         const service = super.registerMainService();
         service.addOptionalCharacteristic(CurrentConsumptionCharacteristic);
         this.power = service.getCharacteristic(CurrentConsumptionCharacteristic);
-        this.energyMeter ??= this.platform.createEnergyMeter({
-            id: this.device.uuid + ':energy',
-            displayName: this.device.label + ' Energy',
-            manufacturer: this.device.manufacturer,
-            model: this.device.model,
-            serialNumber: this.device.address,
-        });
         if (this.device.hasState('core:V40WaterVolumeEstimationState')) {
             service.addOptionalCharacteristic(HotWaterProducedCharacteristic);
             this.hotWater = service.getCharacteristic(HotWaterProducedCharacteristic);
@@ -138,7 +124,6 @@ export default class AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent e
                 break;
             case 'core:ElectricEnergyConsumptionState':
                 this.consumption?.updateValue(value / 1000);
-                this.energyMeter?.update({ energy: Number(value) });
                 break;
             case 'io:PowerHeatPumpState':
             case 'io:PowerHeatElectricalState':
@@ -201,9 +186,7 @@ export default class AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent e
 
     private setRunning(running: boolean) {
         this.running = running;
-        const power = running ? this.runningPower ?? 0 : 0;
-        this.power?.updateValue(power);
-        this.energyMeter?.update({ power, running });
+        this.power?.updateValue(running ? this.runningPower ?? 0 : 0);
         this.postpone(this.computeStates);
     }
 

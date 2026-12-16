@@ -21,13 +21,6 @@ history of the versions before the fork is in the upstream repository.
     (`core:V40WaterVolumeEstimationState`), is a new "Hot Water Produced"
     characteristic, shown by apps that display custom characteristics (Eve,
     Controller for HomeKit). The Home app does not show it.
-  - On Homebridge 2 with Matter turned on for the bridge, the power and the
-    energy are also published as a Matter outlet ("<name> Energy"), the only
-    way for the Home app to show them: live watts on the tile and the energy
-    in the Energy view (iOS 27). The outlet can not be switched; it is on
-    while the water heater heats. Without Matter nothing changes, and the
-    Matter library is not even loaded. Matter adds about 150 MB of memory to
-    Homebridge.
 
 ## 1.1.0
 

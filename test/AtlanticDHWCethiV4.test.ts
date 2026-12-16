@@ -213,17 +213,4 @@ describe('CETHI V4 water heater power', () => {
         vi.advanceTimersByTime(11 * MIN);
         expect(mapper.currentState.value).toBe(OFF);
     });
-
-    it('feeds the Matter energy meter', () => {
-        const { mapper } = makeRunningHeater();
-        mapper.energyMeter = { update: vi.fn() };
-        mapper.onStateChanged('core:ElectricEnergyConsumptionState', 2557372);
-        expect(mapper.energyMeter.update).toHaveBeenCalledWith({ energy: 2557372 });
-        vi.advanceTimersByTime(10 * MIN);
-        mapper.onStateChanged('io:PowerHeatPumpState', 54159);
-        expect(mapper.energyMeter.update).toHaveBeenLastCalledWith({ power: 0, running: true });
-        vi.advanceTimersByTime(10 * MIN);
-        mapper.onStateChanged('io:PowerHeatPumpState', 54225);
-        expect(mapper.energyMeter.update).toHaveBeenLastCalledWith({ power: 396, running: true });
-    });
 });
