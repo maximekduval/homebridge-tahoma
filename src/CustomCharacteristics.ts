@@ -7,6 +7,7 @@ export let ProgCharacteristic: WithUUID<{ new(): Characteristic }>;
 export let EcoCharacteristic: WithUUID<{ new(): Characteristic }>;
 export let TotalConsumptionCharacteristic: WithUUID<{ new(): Characteristic }>;
 export let CurrentConsumptionCharacteristic: WithUUID<{ new(): Characteristic }>;
+export let HotWaterProducedCharacteristic: WithUUID<{ new(): Characteristic }>;
 
 export class CustomCharacteristics {
     constructor(hap: HAP) {
@@ -109,6 +110,24 @@ export class CustomCharacteristics {
                     minValue: 0,
                     maxValue: 12000,
                     minStep: 0.1,
+                    perms: [Perms.NOTIFY, Perms.PAIRED_READ],
+                });
+                this.value = this.getDefaultValue();
+            }
+        };
+
+        HotWaterProducedCharacteristic = class extends hap.Characteristic {
+
+            public static readonly UUID: string = '10000006-0000-1000-8000-0026BB765291';
+
+            constructor() {
+                super('Hot Water Produced', HotWaterProducedCharacteristic.UUID, {
+                    format: Formats.UINT32,
+                    unit: 'L',
+                    description: 'Hot water produced since installation, in litres at 40 °C',
+                    minValue: 0,
+                    maxValue: 100000000,
+                    minStep: 1,
                     perms: [Perms.NOTIFY, Perms.PAIRED_READ],
                 });
                 this.value = this.getDefaultValue();

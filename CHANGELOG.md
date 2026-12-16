@@ -4,6 +4,24 @@ Changes of `homebridge-tahoma-mk`, the fork of
 [dubocr/homebridge-tahoma](https://github.com/dubocr/homebridge-tahoma). The
 history of the versions before the fork is in the upstream repository.
 
+## 1.2.0
+
+- Heat pump water heaters of the CETHI V4 family show more of what the box
+  reports:
+  - The tile is orange while the water heater really heats. Its two energy
+    counters (`io:PowerHeatPumpState` for the heat pump,
+    `io:PowerHeatElectricalState` for the heating element, in Wh) move about
+    every 10 minutes while it runs; the tile goes back to idle 20 minutes
+    after the last increase. Before, it was orange whenever the water was below
+    the setpoint, even while the water heater waited for its time slot.
+  - The power drawn (Eve "Current Consumption", in W) comes from the increase
+    of these counters, e.g. about 400 W while the heat pump runs, and 0 W when
+    it stops.
+  - The hot water produced since installation, in litres at 40 °C
+    (`core:V40WaterVolumeEstimationState`), is a new "Hot Water Produced"
+    characteristic, shown by apps that display custom characteristics (Eve,
+    Controller for HomeKit). The Home app does not show it.
+
 ## 1.1.0
 
 - A heating command that the box only queues (the cloud ends it with

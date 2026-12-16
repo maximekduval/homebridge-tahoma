@@ -1,6 +1,7 @@
-import { Service } from 'homebridge';
+import { Characteristic, Service } from 'homebridge';
 import { Command } from 'overkiz-client';
 import { Characteristics } from '../../../Platform';
+import { CurrentConsumptionCharacteristic, HotWaterProducedCharacteristic } from '../../../CustomCharacteristics';
 import DomesticHotWaterProduction from '../DomesticHotWaterProduction';
 
 /**
@@ -8,11 +9,19 @@ import DomesticHotWaterProduction from '../DomesticHotWaterProduction';
  *
  * This model has no `setAbsenceMode` / `setBoostMode` commands: away and boost
  * go through `setCurrentOperatingMode` ({ relaunch, absence }), the setpoint
- * through `setTargetTemperature`. Its power states (`io:PowerHeat*State`) are
- * counters, not the current power, so they cannot tell whether it is heating.
- * The electrical energy comes from a sensor sub-device
+ * through `setTargetTemperature`.
+ *
+ * `io:PowerHeatPumpState` and `io:PowerHeatElectricalState` are not powers but
+ * energy counters in Wh, one for the heat pump and one for the electric
+ * heating element. The box updates them about every 10 minutes while the
+ * water heater runs. Their increase gives the power (Eve "Current
+ * Consumption") and whether the water heater is heating.
+ * The total electrical energy comes from a sensor sub-device
  * (`CumulativeElectricPowerConsumptionSensor`), reported on the thermostat as
  * the Eve "Total Consumption" characteristic.
+ * `core:V40WaterVolumeEstimationState` only ever increases, by about the
+ * volume heated while the heat pump runs: it is reported as the hot water
+ * produced since installation, in litres at 40 °C.
  */
 export default class AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent extends DomesticHotWaterProduction {
     protected MIN_TEMP = 50;
@@ -25,9 +34,34 @@ export default class AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent e
 
     /** Boost duration in days, as the manufacturer app sends it. */
     protected readonly BOOST_DURATION = 7;
+    /**
+     * Without any new energy for this long, the water heater has stopped
+     * (the counters move about every 10 minutes while it runs).
+     */
+    protected readonly IDLE_DELAY = 20 * 60 * 1000;
+    /** Counter updates closer than this are merged into the next one. */
+    protected readonly MIN_POWER_INTERVAL = 60 * 1000;
+
+    protected power: Characteristic | undefined;
+    protected hotWater: Characteristic | undefined;
+    /** Last value of each energy counter, in Wh. */
+    private readonly energyCounters = new Map<string, number>();
+    /** Energy (Wh) and time of the last power computation. */
+    private lastEnergy: { wh: number; at: number } | undefined;
+    /** Power while running, kept to show when the heater starts again. */
+    private runningPower: number | undefined;
+    /** Whether the counters move; undefined until known. */
+    private running: boolean | undefined;
+    private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
     protected registerMainService(): Service {
         const service = super.registerMainService();
+        service.addOptionalCharacteristic(CurrentConsumptionCharacteristic);
+        this.power = service.getCharacteristic(CurrentConsumptionCharacteristic);
+        if (this.device.hasState('core:V40WaterVolumeEstimationState')) {
+            service.addOptionalCharacteristic(HotWaterProducedCharacteristic);
+            this.hotWater = service.getCharacteristic(HotWaterProducedCharacteristic);
+        }
         this.targetTemperature?.setProps({
             minValue: this.device.getNumber('core:MinimalTemperatureManualModeState') || this.MIN_TEMP,
             maxValue: this.device.getNumber('core:MaximalTemperatureManualModeState') || this.MAX_TEMP,
@@ -91,7 +125,69 @@ export default class AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent e
             case 'core:ElectricEnergyConsumptionState':
                 this.consumption?.updateValue(value / 1000);
                 break;
+            case 'io:PowerHeatPumpState':
+            case 'io:PowerHeatElectricalState':
+                this.onEnergyCounter(name, Number(value));
+                break;
+            case 'core:V40WaterVolumeEstimationState':
+                this.hotWater?.updateValue(Math.round(Number(value)));
+                break;
         }
+    }
+
+    /**
+     * Turn the energy counters into a power and a running state. The first
+     * increase after a pause only tells that the heater runs: the energy may
+     * have been used just now or long ago, so the power shown is the last one
+     * measured while running.
+     */
+    protected onEnergyCounter(name: string, value: number) {
+        if (!Number.isFinite(value)) {
+            return;
+        }
+        const known = this.energyCounters.has(name);
+        this.energyCounters.set(name, value);
+        const wh = [...this.energyCounters.values()].reduce((sum, v) => sum + v, 0);
+        const now = Date.now();
+        const last = this.lastEnergy;
+        if (!known || last === undefined || wh < last.wh) {
+            // First value of a counter, or a counter was reset: start again
+            // from here.
+            this.lastEnergy = { wh, at: now };
+            this.armIdleTimer();
+            return;
+        }
+        if (wh === last.wh) {
+            return;
+        }
+        const elapsed = now - last.at;
+        if (elapsed < this.MIN_POWER_INTERVAL) {
+            // Both counters of one update: measure them with the next one.
+            return;
+        }
+        if (this.running && elapsed <= this.IDLE_DELAY) {
+            this.runningPower = Math.round((wh - last.wh) * 3600000 / elapsed);
+        }
+        this.lastEnergy = { wh, at: now };
+        this.setRunning(true);
+        this.armIdleTimer();
+    }
+
+    private armIdleTimer() {
+        if (this.idleTimer !== undefined) {
+            clearTimeout(this.idleTimer);
+        }
+        this.idleTimer = setTimeout(() => {
+            this.idleTimer = undefined;
+            this.setRunning(false);
+        }, this.IDLE_DELAY);
+        this.idleTimer.unref?.();
+    }
+
+    private setRunning(running: boolean) {
+        this.running = running;
+        this.power?.updateValue(running ? this.runningPower ?? 0 : 0);
+        this.postpone(this.computeStates);
     }
 
     protected computeStates() {
@@ -115,11 +211,18 @@ export default class AtlanticDomesticHotWaterProductionV2_CETHI_V4_IOComponent e
                     targetState = Characteristics.TargetHeatingCoolingState.HEAT;
                     break;
             }
-            // No "is heating" state: the tile is orange while the water is
-            // below the setpoint (or always during a boost).
-            const water = this.device.getNumber('io:MiddleWaterTemperatureState');
-            const target = this.device.getNumber('core:TargetTemperatureState');
-            const heating = operatingMode.relaunch === 'on' || (Boolean(target) && water < target);
+            // No "is heating" state: the tile is orange while the energy
+            // counters move, or during a boost. Until the counters tell, the
+            // water below the setpoint is taken as heating.
+            let heating: boolean;
+            if (this.running !== undefined) {
+                heating = this.running;
+            } else {
+                const water = this.device.getNumber('io:MiddleWaterTemperatureState');
+                const target = this.device.getNumber('core:TargetTemperatureState');
+                heating = Boolean(target) && water < target;
+            }
+            heating = heating || operatingMode.relaunch === 'on';
             this.currentState?.updateValue(heating
                 ? Characteristics.CurrentHeatingCoolingState.HEAT
                 : Characteristics.CurrentHeatingCoolingState.OFF);
