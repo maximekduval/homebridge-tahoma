@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../src/Platform', () => ({
     Characteristics: {
@@ -102,18 +102,115 @@ describe('CETHI V4 water heater states', () => {
         expect(mapper.currentState.value).toBe(OFF);
     });
 
-    it('ignores the power counters and the unrelated temperature state', () => {
+    it('ignores the unrelated temperature state', () => {
         const { mapper } = makeWaterHeater({});
         mapper.currentTemperature = new FakeCharacteristic('CurrentTemperature', 50);
         mapper.onStateChanged('core:TemperatureState', 40);
-        mapper.onStateChanged('io:PowerHeatPumpState', 50950);
         expect(mapper.currentTemperature.value).toBe(50);
-        expect(mapper.currentState.updates).toEqual([]);
+    });
+
+    it('reports the hot water produced in litres', () => {
+        const { mapper } = makeWaterHeater({});
+        mapper.hotWater = new FakeCharacteristic('Hot Water Produced');
+        mapper.onStateChanged('core:V40WaterVolumeEstimationState', 64419);
+        expect(mapper.hotWater.value).toBe(64419);
     });
 
     it('reports the electrical energy of the sensor in kWh', () => {
         const { mapper } = makeWaterHeater({});
         mapper.onStateChanged('core:ElectricEnergyConsumptionState', 2555981);
         expect(mapper.consumption.value).toBeCloseTo(2555.981);
+    });
+});
+
+describe('CETHI V4 water heater power', () => {
+    const MIN = 60 * 1000;
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    function makeRunningHeater() {
+        const { mapper, device } = makeWaterHeater({
+            'core:OperatingModeState': { relaunch: 'off', absence: 'off' },
+            'io:DHWModeState': 'autoMode',
+            'io:MiddleWaterTemperatureState': 56,
+            'core:TargetTemperatureState': 55,
+        });
+        mapper.power = new FakeCharacteristic('Current Consumption');
+        // Startup: both counters arrive together.
+        mapper.onStateChanged('io:PowerHeatPumpState', 54093);
+        mapper.onStateChanged('io:PowerHeatElectricalState', 14663);
+        return { mapper, device };
+    }
+
+    it('shows heating as soon as a counter moves, then measures the power', () => {
+        const { mapper } = makeRunningHeater();
+        vi.advanceTimersByTime(10 * MIN);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54159);
+        vi.advanceTimersByTime(1000);
+        expect(mapper.currentState.value).toBe(HEAT);
+        // The first increase gives no power: the time it took is unknown.
+        expect(mapper.power.value).toBe(0);
+
+        vi.advanceTimersByTime(10 * MIN - 1000);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54224);
+        // 65 Wh in 10 minutes
+        expect(mapper.power.value).toBe(390);
+    });
+
+    it('does not count the other counter of the first update as energy', () => {
+        const { mapper } = makeRunningHeater();
+        vi.advanceTimersByTime(10 * MIN);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54159);
+        vi.advanceTimersByTime(10 * MIN);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54225);
+        expect(mapper.power.value).toBe(396);
+    });
+
+    it('stops heating and shows 0 W when the counters stop', () => {
+        const { mapper } = makeRunningHeater();
+        vi.advanceTimersByTime(10 * MIN);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54159);
+        vi.advanceTimersByTime(10 * MIN);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54225);
+        vi.advanceTimersByTime(21 * MIN);
+        expect(mapper.power.value).toBe(0);
+        expect(mapper.currentState.value).toBe(OFF);
+    });
+
+    it('shows the last running power when the heater starts again', () => {
+        const { mapper } = makeRunningHeater();
+        vi.advanceTimersByTime(10 * MIN);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54159);
+        vi.advanceTimersByTime(10 * MIN);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54225);
+        vi.advanceTimersByTime(120 * MIN);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54240);
+        expect(mapper.power.value).toBe(396);
+        vi.advanceTimersByTime(1000);
+        expect(mapper.currentState.value).toBe(HEAT);
+    });
+
+    it('uses the temperature until the counters tell', () => {
+        const { mapper, device } = makeRunningHeater();
+        device.set('io:MiddleWaterTemperatureState', 40);
+        mapper.computeStates();
+        expect(mapper.currentState.value).toBe(HEAT);
+        vi.advanceTimersByTime(21 * MIN);
+        expect(mapper.currentState.value).toBe(OFF);
+    });
+
+    it('ignores the same values sent again', () => {
+        const { mapper } = makeRunningHeater();
+        vi.advanceTimersByTime(10 * MIN);
+        mapper.onStateChanged('io:PowerHeatPumpState', 54093);
+        mapper.onStateChanged('io:PowerHeatElectricalState', 14663);
+        vi.advanceTimersByTime(11 * MIN);
+        expect(mapper.currentState.value).toBe(OFF);
     });
 });
